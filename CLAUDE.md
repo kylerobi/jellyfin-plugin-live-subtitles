@@ -1,0 +1,43 @@
+# Working on this repository
+
+Jellyfin plugin (C#, `Jellyfin.Plugin.LiveSubtitles/`) that makes subtitles from the sound while someone watches Live TV, a movie or a show. Targets **Jellyfin 12 / .NET 10 only**, on Linux only. See README.md.
+
+## How it works
+
+- `Listening/Listener.cs` runs one loop per player. All of them share one `SpeechEngine`, one piece at a time, so the time that takes is the measure of how much more the server can do (`MostLoad`). `ServerLoad` reads how busy the graphics card or the processor is before the first one starts.
+- `FileSound` reads the video itself. `LiveSound` reads the HLS pieces that Jellyfin's ffmpeg writes for that player, found by its play session, so the times are the player's.
+- `SpeechCutter` cuts in pauses; `SpeechWriter` listens again to what the model left out. Giving the model the words before as a prompt made it worse (measured).
+- A channel plays right at its newest piece, so `client.js` goes back once by `Behind` (or holds the video when there's nothing to go back to yet).
+- **In the player** (`client.js`): Jellyfin's `playbackManager` comes from its webpack modules (found by what the module contains, so it survives new ids). The menu entry keeps the chosen track's `data-id`, so Jellyfin does nothing with it itself. Subtitle Timing Fix adds an entry with the class `stf-sync` to the same menu.
+- **With Subtitle Timing Fix** (kylerobi/jellyfin-plugin-subtitle-timing-fix): `ModelStore` also looks in that plugin's folder, and waits for a download that is going on there; that plugin does the same with this one's folder. Both take turns on the graphics card through a semaphore in `AppDomain` data (`KyleRobi.SpeechGpuLane`). Keep these names, the file names and `runtimes/` the same in both. Changes to `SpeechEngine`, `ModelStore` and `AudioReader` usually belong in both.
+- `GpuChoice` keeps a "busy" file, so a driver crash that takes Jellyfin down turns the graphics card off.
+- **No AVX2** (common in virtual machines): only `libggml-cpu` of the Vulkan build needs it, so `SpeechEngine.WithoutAvx2` loads that file from the NoAvx build. Test with `DOTNET_EnableAVX2=0`.
+- Jellyfin's API leaves out null values, so in the web files test with `!x`, not `x === null`.
+- **whisper.cpp can end the whole process** (a failed WHISPER_ASSERT takes Jellyfin down, no exception): timing words (DTW) in under 0.16 s of audio does. `SpeechEngine` avoids it with a single segment, a word limit and a minimum clip length; keep all three. After changing whisper.cpp or these options, run hundreds of clips through it.
+- Jellyfin's Docker image has no libgomp (shipped in `runtimes/`), and its Vulkan loader and Intel/AMD drivers are in `/usr/lib/jellyfin-ffmpeg/lib`.
+- No Windows native libraries in the zip: Jellyfin tries to load every `.dll` it finds.
+
+## Test builds before pull requests
+
+The maintainer tests every change on their own server **before** a PR is opened, through the beta catalog (no zip files):
+1. Commit on the working branch and push. **Don't open a PR yet.**
+2. Ask the maintainer, then push the same commit to `beta`. The workflow publishes `beta-<version>` and adds it to `manifest-beta.json` (KyleRobi Beta catalog). Tell them the version and what to test.
+3. Open the PR only after they confirm it works.
+
+Test builds are numbered `<latest release>.<100 + commit count>` (`0.1.0.<n>` before the first release).
+
+## Testing
+
+- Docker `jellyfin/jellyfin:latest` with the build output in `/config/plugins/LiveSubtitles_<v>/`, alone and next to Subtitle Timing Fix. For Live TV, an M3U tuner with a small server that loops a video with ffmpeg is enough.
+- `LIVESUBTITLES_TEST_MODELS` replaces the address the speech models come from. `LIVESUBTITLES_TEST_VULKAN=1` uses Vulkan without a graphics card (Mesa's llvmpipe, far too slow for real use).
+- `LIVESUBTITLES_TEST_LOAD` is a file with a number from 0 to 1 that replaces how busy the server is.
+- Without a graphics card, test with the tiny model and 4 threads, and nothing else running: transcoding on the processor and a browser already take much of it.
+
+## Releases
+
+- v0.x are betas; v1.0.0 is the first production release.
+- Releases happen after the PR is merged, from the latest `main`, with the **Publish release** button, only after asking the maintainer and getting a yes each time:
+  `gh api -X POST repos/kylerobi/jellyfin-plugin-live-subtitles/actions/workflows/build.yml/dispatches -f ref=main -f 'inputs[release_version]=X.Y.Z' -f 'inputs[changelog]=What changed, for people updating'`
+- Never delete or recreate a release after the workflow ran; never edit `manifest.json` by hand except to remove a broken entry or reword a changelog. A release's version can't be reused.
+- After any beta or release, refresh the catalog: `gh api -X POST repos/kylerobi/jellyfin-plugin-repo/actions/workflows/update-catalog.yml/dispatches -f ref=main`.
+- Changelogs are for users, in plain words (`Changelog:` lines in commit messages; `Changelog: none` to skip).

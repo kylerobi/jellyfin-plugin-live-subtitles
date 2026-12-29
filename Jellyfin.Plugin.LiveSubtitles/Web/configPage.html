@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Live Subtitles</title>
+</head>
+<body>
+<div id="LiveSubtitlesPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <div data-role="content">
+        <div class="content-primary">
+            <style>
+                #LiveSubtitlesPage button.emby-button { border-radius: 2rem; }
+                #LiveSubtitlesPage .lsub-main { background: #096b48; color: #fff; }
+                #LiveSubtitlesPage .lsub-card { display: flex; flex-wrap: wrap; align-items: center; gap: .4em 1em; margin-bottom: 1.5em; padding: 1em 1.2em; border-radius: 1.2rem; background: rgba(255,255,255,.05); box-shadow: inset 0 1px #fff2; }
+                #LiveSubtitlesPage .lsub-card > div { flex: 1 1 16em; min-width: 0; }
+                #LiveSubtitlesPage .lsub-card button { margin: 0; }
+                #LiveSubtitlesPage [hidden] { display: none !important; }
+            </style>
+            <p class="fieldDescription" style="margin-top:0">For when there are no subtitles: the plugin listens along and writes what is said, while someone watches. They have more mistakes than normal subtitles. People pick <b>Live Subtitles</b> in the video player's subtitle menu, in Jellyfin's web client and apps built on it.</p>
+            <p id="Unsupported" hidden>Jellyfin doesn't run on Linux (x64 or arm64) here, so the plugin can't listen to audio.</p>
+            <div class="lsub-card" role="status"><div><div id="ModelState"></div><div id="GpuState"></div><div id="Now"></div></div>
+                <button is="emby-button" type="button" id="Download" class="raised emby-button" hidden>Download now</button>
+                <button is="emby-button" type="button" id="RetryGpu" class="raised emby-button" hidden>Try the graphics card again</button>
+            </div>
+            <form id="LiveSubtitlesForm">
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="LiveTv" type="checkbox"><span>Offer them for Live TV</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">The channel then plays about 12 seconds behind the broadcast, so the subtitles are there in time.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="Videos" type="checkbox"><span>Offer them for movies and shows</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">People first see a warning that these subtitles can be less accurate and can slow down their stream, and that other subtitles are the better choice.</div>
+                </div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="Model">Speech model</label>
+                    <select is="emby-select" id="Model" class="emby-select-withcolor emby-select">
+                        <option value="auto">Automatic: one that is there already, or else the recommended one</option>
+                        <option value="tiny">Small download (75 MB): fastest, makes the most mistakes</option>
+                        <option value="base">Recommended (142 MB)</option>
+                        <option value="small">Most accurate (466 MB): several times slower</option>
+                    </select>
+                    <div class="fieldDescription">It understands about 100 languages. A model that Subtitle Timing Fix already downloaded is used from there. Otherwise it's downloaded from huggingface.co the first time.</div>
+                </div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="Processor">Turn speech into text on</label>
+                    <select is="emby-select" id="Processor" class="emby-select-withcolor emby-select">
+                        <option value="auto">The graphics card (Intel, NVIDIA or AMD) if there is one</option>
+                        <option value="cpu">The processor only</option>
+                    </select>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel" for="Limit">Not available when the server is this busy (percent)</label>
+                    <input is="emby-input" id="Limit" type="number" min="10" max="100" step="5">
+                    <div class="fieldDescription">This looks at the graphics card, or at the processor when that does the work. People are then told that these subtitles aren't available at this time. The same happens when the server turns out to be too slow for one more, or can't keep up later on. With an Intel graphics card only Jellyfin's own use can be measured beforehand; other programs show in how fast it is.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel" for="Threads">Processor threads</label>
+                    <input is="emby-input" id="Threads" type="number" min="0" max="64" step="1">
+                    <div class="fieldDescription">0 uses half of them, and at most 4.</div>
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block emby-button lsub-main"><span>Save</span></button>
+            </form>
+        </div>
+    </div>
+    <script type="text/javascript">
+        (function () {
+            'use strict';
+            var ID = 'bfe29317-be20-436d-9a17-09434667d7e1';
+            var page = document.querySelector('#LiveSubtitlesPage');
+            var timer = null;
+            function $(id) { return page.querySelector('#' + id); }
+            function get(path) { return ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('LiveSubtitles/' + path), dataType: 'json' }); }
+            function post(path) { return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('LiveSubtitles/' + path) }); }
+
+            function loadStatus() {
+                clearTimeout(timer);
+                if (!page.isConnected) return Promise.resolve();
+                return get('Admin/Status').then(function (s) {
+                    $('Unsupported').hidden = s.Supported;
+                    var m = s.Model;
+                    var loading = m.Progress !== null && m.Progress !== undefined;
+                    $('ModelState').textContent = m.Ready ? 'The speech model is ready' + (m.Shared ? ' (shared with Subtitle Timing Fix, so nothing is downloaded twice).' : '.')
+                        : loading ? 'Downloading the speech model: ' + Math.round(m.Progress * 100) + ' %'
+                        : (m.Error ? m.Error + ' ' : '') + 'The speech model (' + m.Megabytes + ' MB) will be downloaded the first time it\'s needed.';
+                    $('Download').hidden = m.Ready || loading;
+                    var cpu = $('Processor').value === 'cpu';
+                    $('GpuState').textContent = s.Gpu.Problem ? s.Gpu.Problem : cpu ? '' : s.Gpu.Found ? 'The graphics card is used.'
+                        : s.Gpu.None ? 'No graphics card that can do this was found, so the processor does it.' : 'The graphics card is looked for the first time someone turns them on.';
+                    $('RetryGpu').hidden = !s.Gpu.Problem;
+                    $('Now').textContent = s.Count ? 'Now: ' + s.Count + (s.Count === 1 ? ' player' : ' players') + ', ' + s.Load + '% of what the server can do.' : '';
+                    if (loading || s.Count) timer = setTimeout(loadStatus, loading ? 1500 : 5000);
+                });
+            }
+
+            $('Download').addEventListener('click', function () {
+                $('Download').hidden = true;
+                post('Admin/Model').then(function () { setTimeout(loadStatus, 500); });
+            });
+            $('RetryGpu').addEventListener('click', function () { post('Admin/Gpu/Reset').then(loadStatus); });
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(ID).then(function (c) {
+                    ['LiveTv', 'Videos'].forEach(function (k) { $(k).checked = c[k]; });
+                    ['Model', 'Processor', 'Limit', 'Threads'].forEach(function (k) { $(k).value = c[k]; });
+                    return loadStatus();
+                }).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
+            });
+            page.addEventListener('pagehide', function () { clearTimeout(timer); });
+
+            $('LiveSubtitlesForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(ID).then(function (c) {
+                    ['LiveTv', 'Videos'].forEach(function (k) { c[k] = $(k).checked; });
+                    c.Model = $('Model').value;
+                    c.Processor = $('Processor').value;
+                    c.Limit = $('Limit').value = Math.min(100, Math.max(10, parseInt($('Limit').value, 10) || 85));
+                    c.Threads = $('Threads').value = Math.max(0, Math.min(64, parseInt($('Threads').value, 10) || 0));
+                    return ApiClient.updatePluginConfiguration(ID, c);
+                }).then(function (r) { Dashboard.processPluginConfigurationUpdateResult(r); return loadStatus(); });
+                return false;
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

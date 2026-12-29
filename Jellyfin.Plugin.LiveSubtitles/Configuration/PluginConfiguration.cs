@@ -1,0 +1,24 @@
+using MediaBrowser.Model.Plugins;
+
+namespace Jellyfin.Plugin.LiveSubtitles.Configuration;
+
+public class PluginConfiguration : BasePluginConfiguration
+{
+    /// <summary>Gets or sets a value indicating whether people can have them on Live TV.</summary>
+    public bool LiveTv { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether people can have them on movies and shows.</summary>
+    public bool Videos { get; set; } = true;
+
+    /// <summary>Gets or sets how busy, in percent, the graphics card may be when someone asks for them.</summary>
+    public int Limit { get; set; } = 85;
+
+    /// <summary>Gets or sets the speech model: tiny, base, small, or auto (one that is there already, or else base).</summary>
+    public string Model { get; set; } = "auto";
+
+    /// <summary>Gets or sets where speech is turned into text: auto (the graphics card if there is one) or cpu.</summary>
+    public string Processor { get; set; } = "auto";
+
+    /// <summary>Gets or sets how many processor threads to use. 0 means half of them, at most 4.</summary>
+    public int Threads { get; set; }
+}

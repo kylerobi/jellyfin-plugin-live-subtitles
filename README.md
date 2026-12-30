@@ -4,7 +4,7 @@ A Jellyfin plugin that makes subtitles from the sound while someone watches. It'
 
 - **In the video player.** People pick **Live Subtitles** in the player's subtitle menu, also when a video has no subtitles.
 - **On your own server.** Speech is turned into text on the graphics card (Intel, NVIDIA or AMD) or the processor. The sound is never sent anywhere.
-- **About 100 languages.** The subtitles are in the language that is spoken.
+- **About 100 languages, translated if needed.** When someone wants subtitles in another language than the one that is spoken, they're translated, on your own server too.
 - **Doesn't overload the server.** When it's too busy, people are told that these subtitles aren't available at this time.
 
 ## What to expect
@@ -13,6 +13,20 @@ A Jellyfin plugin that makes subtitles from the sound while someone watches. It'
 - **Live TV plays about 12 seconds behind the broadcast** with them on, so the words are there in time.
 - **Those of movies and shows are kept for the next time.** See below.
 - **For most TV apps, the server converts the video while they're on.** See below.
+
+## In your own language
+
+When a video or channel is in another language than the person wants, the subtitles are translated:
+
+- **Into which language:** the preferred subtitle language in each person's Jellyfin settings (**Settings → Subtitles**). If they have none, it's the server's own metadata language.
+- **Between about 80 languages.** For others, the subtitles stay in the language that is spoken.
+- **How good it is** depends most on how well the speech was understood: clear speech in a film or the news comes out well, but a word that was heard wrong is translated wrong too. For foreign speech, the **Most accurate** speech model is worth it if your server is fast enough.
+- **What it needs:** a processor with AVX2 (most since 2013, or any arm64 one), a one-time download of 1.3 GB, and about 2 GB of memory while someone uses it. It runs on the processor and leaves the graphics card alone. Two minutes after the last use, the memory is free again.
+- **It takes longer.** Live TV plays 2 to 6 seconds further behind the broadcast. A whole subtitle file for apps such as Neptune takes several minutes for an episode.
+- Translations are kept for the next time as well, one per language.
+- In a virtual machine, AVX2 is often hidden. The processor type "host" shows it.
+
+You can turn it off in the settings. Then they're in the language that is spoken.
 
 ## TV apps and other apps
 
@@ -24,7 +38,7 @@ Jellyfin's web client and the apps built on it draw the subtitles over the video
 | Neptune, SenPlayer and others that play every video themselves | As a finished subtitle file, made when it's picked | Stays as it is |
 | Most others, such as those for Apple TV, Roku and Samsung | Drawn into the picture | Converted by the server, which takes more of the graphics card or processor |
 
-- They're in the language that is spoken. An app that takes a finished file shows which one when it isn't the language you prefer.
+- The name of the track says when it's translated: **Live Subtitles in English (translated, may be inaccurate)**.
 - Nothing is made in advance: only when someone turns them on.
 - It takes a few seconds longer to start or to go somewhere else in the video.
 - If the words aren't there in time, the video goes on without them for a moment.
@@ -67,7 +81,8 @@ Under **Dashboard → Live Subtitles**:
 | Setting | What it does |
 | --- | --- |
 | Offer them for Live TV, for movies and shows | Both on by default. |
-| Only when there are no subtitles in the person's language | On by default, for movies and shows in every player. The language is the preferred subtitle language in each person's Jellyfin settings, or the spoken language if they have none. Forced subtitles, ones for signs and songs, and ones without a language don't count. |
+| Only when there are no subtitles in the person's language | On by default, for movies and shows in every player. The language is the preferred subtitle language in each person's Jellyfin settings. If they have none, it's the server's own metadata language, or the spoken one when translating is off. Forced subtitles, ones for signs and songs, and ones without a language don't count. |
+| Translate them into the person's language | On by default. See above. |
 | Offer them in TV apps and other apps too | On by default. Adds the subtitle track described above. |
 | Keep them for the next time | On by default. See above. |
 | Speech model | How well words are recognized, and how much work it is. **Automatic** uses one that is there already, or else the recommended one. It's downloaded from huggingface.co the first time (75, 142 or 466 MB) and checked against its published checksum. |
@@ -99,6 +114,8 @@ Without a usable card, or if its driver fails, the processor does the work. If a
 ## Included software
 
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [Whisper.net](https://github.com/sandrohanea/whisper.net) 1.9.1 (MIT): the speech engine. `runtimes/` holds the unchanged Linux files of the Whisper.net.Runtime, Whisper.net.Runtime.NoAvx and Whisper.net.Runtime.Vulkan packages.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT): runs the translation model. `runtimes/translate/` holds the unchanged Linux files of the LLamaSharp.Backend.Cpu 1.1.2 package (the AVX2 build for x64).
+- [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) by Tencent (Apache 2.0): the translation model. It isn't part of the plugin; it's downloaded when it's first needed and checked against its checksum.
 - [Silero VAD](https://github.com/snakers4/silero-vad) v6.2.0 (MIT): the voice detector.
 - libgomp from GCC (GPL 3 with the GCC Runtime Library Exception), which Jellyfin's Docker image doesn't have.
 

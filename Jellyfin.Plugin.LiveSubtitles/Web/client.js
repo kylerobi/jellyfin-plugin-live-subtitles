@@ -150,7 +150,7 @@
 
     // The line for the track that apps with a player of their own get. Some TV apps have that, and show this page too.
     function drawnTrack(sheet, now) {
-        var track = (now.source.MediaStreams || []).find(function (s) { return s.Type === 'Subtitle' && s.IsExternal && /^Live Subtitles \(/.test(s.Title || ''); });
+        var track = (now.source.MediaStreams || []).find(function (s) { return s.Type === 'Subtitle' && s.IsExternal && /^Live Subtitles( in [^(]+)? \(/.test(s.Title || ''); });
         return track ? sheet.querySelector('.actionSheetMenuItem[data-id="' + track.Index + '"]') : null;
     }
 
@@ -194,6 +194,7 @@
         call('GET', 'Missing/' + now.id + '?source=' + encodeURIComponent(now.source.Id || '') + (sound >= 0 ? '&audio=' + sound : '')).then(function (result) {
             missing.of = of;
             missing.is = result.Missing;
+            missing.into = result.Into;
         }, function () { missing.at = Date.now() + 9000; });
     }
 
@@ -207,7 +208,7 @@
         var entry = menuEntry(chosen, 'Live Subtitles', on ? 'check' : 'hearing', function () {
             if (heard) return;
             if (isLive(now)) startHeard();
-            else warn(startHeard);
+            else warn(startHeard, missing.of === showing(now) ? missing.into : null);
         });
         if (!entry) return;
         entry.classList.add('lsub-listen');
@@ -219,7 +220,7 @@
         keepOnScreen(sheet);
     }
 
-    function warn(go) {
+    function warn(go, into) {
         addStyle();
         var before = document.activeElement;
         var back = el('div', 'lsub-back');
@@ -233,7 +234,7 @@
         var text = el('div', 'lsub-panel');
         text.id = 'lsub-warning';
         text.append(
-            el('p', '', 'These subtitles can be less accurate than normal ones, and making them can slow down your stream.'),
+            el('p', '', 'These subtitles can be less accurate than normal ones, and making them can slow down your stream.' + (into ? ' They\'re translated to ' + into + ' by the server, which adds more mistakes.' : '')),
             el('p', '', 'If this video has other subtitles, it\'s recommended to use those instead.'));
         var buttons = el('div', 'lsub-buttons');
         var no = el('button', 'raised emby-button', 'Cancel');
@@ -419,6 +420,9 @@
         }
         if (result.State === 'starting') {
             if (mine.box) mine.box.say(result.Message || 'Getting the subtitles ready…', true);
+        } else if (result.Message) {
+            if (!mine.box) mine.box = note(); // the translation model is needed after all
+            mine.box.say(result.Message, true);
         } else if (mine.box && (mine.settled || !live)) {
             mine.box.shut();
             mine.box = null;

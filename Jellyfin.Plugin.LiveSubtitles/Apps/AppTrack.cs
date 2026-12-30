@@ -28,10 +28,6 @@ public static class AppTrack
     /// <summary>The path of the one that is made when an app loads it. There's no such file.</summary>
     private const string FilePath = "/live-subtitles-from-the-sound.srt";
 
-    private const string Title = "Live Subtitles (may be inaccurate)";
-
-    /// <summary>For apps that only take a file, where they aren't live.</summary>
-    private const string MadeTitle = "Subtitles from the sound (may be inaccurate)";
     private const string Codec = "dvbsub";
     private static readonly MethodInfo Clone = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
@@ -134,19 +130,19 @@ public static class AppTrack
         var index = streams.Max(s => s.Index) + 1;
         var files = context.RequestServices.GetRequiredService<AppFile>();
         var byFile = files.Loads(context) && !context.Items.ContainsKey(NoFileKey) && !IsVideo(context.Request.Path);
-        string? spoken = null;
-        if ((byFile && live)
-            || (!live && !IsVideo(context.Request.Path) && !context.RequestServices.GetRequiredService<Wanted>().Missing(context.User, source, Chosen(context, source), out spoken)))
+        var user = Wanted.UserOf(context.User);
+        var choice = context.RequestServices.GetRequiredService<Wanted>().For(user, source, Chosen(context, source));
+        if ((byFile && live) || (!live && !IsVideo(context.Request.Path) && !choice.Offer))
         {
             return source; // a channel has no file, and real subtitles are better
         }
 
         var copy = (MediaSourceInfo)Clone.Invoke(source, null)!;
-        if (!live && !context.Items.ContainsKey(NoFileKey) && Whole(context, source) is { } file)
+        if (!live && !context.Items.ContainsKey(NoFileKey) && Whole(context, source, index, user) is { } file)
         {
             // Everything was heard before, so it's a subtitle file like any other: apps can show it without converting the video.
             files.Told(context, source.Id, index, Chosen(context, source));
-            copy.MediaStreams = [.. streams, AsFile(files.Loads(context) ? (spoken is null ? MadeTitle : $"{spoken} subtitles from the sound (may be inaccurate)") : Title, file, index)];
+            copy.MediaStreams = [.. streams, AsFile(files.Loads(context) ? MadeTitle(choice) : Title(choice), file, index)];
             return copy;
         }
 
@@ -154,8 +150,8 @@ public static class AppTrack
         if (byFile)
         {
             files.Told(context, source.Id, index, Chosen(context, source));
-            var takes = source.RunTimeTicks < TimeSpan.TicksPerMinute * 45 ? "a minute" : "a few minutes";
-            copy.MediaStreams = [.. streams, AsFile($"Make {(spoken is null ? string.Empty : spoken + " ")}subtitles from the sound (takes {takes})", FilePath, index)];
+            var takes = choice.Into is not null ? "translated, takes several minutes" : source.RunTimeTicks < TimeSpan.TicksPerMinute * 45 ? "takes a minute" : "takes a few minutes";
+            copy.MediaStreams = [.. streams, AsFile($"Make {((choice.Into ?? choice.Spoken) is { } name ? name + " " : string.Empty)}subtitles from the sound ({takes})", FilePath, index)];
             return copy;
         }
 
@@ -165,6 +161,7 @@ public static class AppTrack
         }
 
         var (width, height) = Size(video.Width ?? 0, video.Height ?? 0);
+        var title = Title(choice);
         var text = AppText.Wanted(context, index);
         if (!live && !text)
         {
@@ -180,9 +177,9 @@ public static class AppTrack
                 Type = MediaStreamType.Subtitle,
                 Index = index,
                 Codec = text ? TextCodec : Codec,
-                Title = Title,
-                LocalizedUndefined = Title, // or its name in apps ends in "Und - External"
-                LocalizedExternal = Title,
+                Title = title,
+                LocalizedUndefined = title, // or its name in apps ends in "Und - External"
+                LocalizedExternal = title,
                 Path = Path,
                 IsExternal = true,
                 SupportsExternalStream = false,
@@ -192,6 +189,13 @@ public static class AppTrack
         ];
         return copy;
     }
+
+    /// <summary>Its name. <c>client.js</c> recognizes it.</summary>
+    private static string Title(Choice choice) => choice.Into is null ? "Live Subtitles (may be inaccurate)" : $"Live Subtitles in {choice.Into} (translated, may be inaccurate)";
+
+    /// <summary>For apps that only take a file, where they aren't live.</summary>
+    private static string MadeTitle(Choice choice) => choice.Into is not null ? $"{choice.Into} subtitles from the sound (translated, may be inaccurate)"
+        : choice.Spoken is not null ? $"{choice.Spoken} subtitles from the sound (may be inaccurate)" : "Subtitles from the sound (may be inaccurate)";
 
     private static MediaStream AsFile(string title, string path, int index) => new()
     {
@@ -216,7 +220,7 @@ public static class AppTrack
     /// The subtitle file, when all of the video was heard before. A request for the file doesn't say which sound is playing, so
     /// only the video's main sound has one.
     /// </summary>
-    private static string? Whole(HttpContext context, MediaSourceInfo source)
+    private static string? Whole(HttpContext context, MediaSourceInfo source, int index, Guid? user)
     {
         var voices = source.MediaStreams.Where(s => s.Type == MediaStreamType.Audio && !s.IsExternal).ToList();
         var main = voices.FirstOrDefault(s => s.IsDefault) ?? voices[0];
@@ -228,7 +232,11 @@ public static class AppTrack
             }
         }
 
-        return context.RequestServices.GetRequiredService<KeptStore>().Finished(source.Path, Listener.IndexInFile(source, main));
+        return context.RequestServices.GetRequiredService<KeptStore>().Finished(
+            source.Path,
+            Listener.IndexInFile(source, main),
+            context.RequestServices.GetRequiredService<Listener>().Code(main.Language),
+            context.RequestServices.GetRequiredService<AppFile>().LanguageFor(source.Id, index, user));
     }
 
     /// <summary>The sound that the app plays, as far as it said so.</summary>

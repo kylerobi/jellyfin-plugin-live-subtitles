@@ -20,7 +20,7 @@ public sealed class KeptStore : IHostedService
     private readonly Dictionary<string, (Transcript Transcript, int Users)> _used = [];
 
     /// <summary>The ones that are complete, so listing a library's subtitles doesn't read any files.</summary>
-    private readonly ConcurrentDictionary<string, Mark> _complete = new();
+    private readonly ConcurrentDictionary<string, (Mark Of, string? Language)> _complete = new();
 
     public KeptStore(ILogger<KeptStore> logger)
     {
@@ -59,14 +59,15 @@ public sealed class KeptStore : IHostedService
     /// <summary>What was heard before in this file, or an empty one. Give it back with <see cref="Release"/>.</summary>
     /// <param name="path">The movie or episode.</param>
     /// <param name="stream">ffmpeg's number of its sound.</param>
-    public Transcript Take(string path, int stream)
+    /// <param name="to">The language of a translation of it, or null for the words as they were said.</param>
+    public Transcript Take(string path, int stream, string? to = null)
     {
         if (!On || MarkOf(path) is not { } mark)
         {
             return new Transcript();
         }
 
-        var key = Key(path, stream);
+        var key = Key(path, stream, to);
         lock (_lock)
         {
             if (_used.TryGetValue(key, out var used) && used.Transcript.Of is Mark of && Fits(of, mark))
@@ -115,11 +116,19 @@ public sealed class KeptStore : IHostedService
     }
 
     /// <summary>The subtitle file of a movie or episode of which everything was heard, or null.</summary>
-    public string? Finished(string path, int stream)
+    /// <param name="path">The movie or episode.</param>
+    /// <param name="stream">ffmpeg's number of its sound.</param>
+    /// <param name="spoken">Two-letter code of the language that is spoken, if the file says so.</param>
+    /// <param name="to">Two-letter code of the language that the person wants it in, or null for the one that is spoken.</param>
+    public string? Finished(string path, int stream, string? spoken, string? to)
     {
-        var key = Key(path, stream);
-        return On && _complete.TryGetValue(key, out var of) && MarkOf(path) is { } mark && Fits(of, mark) && File.Exists(PathOf(key, "srt")) ? PathOf(key, "srt") : null;
+        var heard = Finished(Key(path, stream, null), path);
+        return !Translator.Can(spoken ?? heard?.Language, to) ? heard is { } said ? said.File : null
+            : Finished(Key(path, stream, to), path) is { } translated ? translated.File : null;
     }
+
+    private (string File, string? Language)? Finished(string key, string path)
+        => On && _complete.TryGetValue(key, out var found) && MarkOf(path) is { } mark && Fits(found.Of, mark) && File.Exists(PathOf(key, "srt")) ? (PathOf(key, "srt"), found.Language) : null;
 
     /// <summary>How many there are, and how much space they take.</summary>
     public (int Count, long Bytes) Size()
@@ -153,8 +162,8 @@ public sealed class KeptStore : IHostedService
         }
     }
 
-    private static string Key(string path, int stream)
-        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{stream}/{path}"))))[..32];
+    private static string Key(string path, int stream, string? to)
+        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{to}{stream}/{path}"))))[..32];
 
     private static string PathOf(string key, string kind) => Path.Combine(Folder, $"{key}.{kind}");
 
@@ -197,7 +206,7 @@ public sealed class KeptStore : IHostedService
 
     private void SaveNow(Transcript transcript)
     {
-        if (transcript is not { Key: { } key, Of: Mark of } || !On || !transcript.TakeChanged())
+        if (transcript is not { Key: { } key, Of: Mark of, Same: false } || !On || !transcript.TakeChanged())
         {
             return;
         }
@@ -216,7 +225,7 @@ public sealed class KeptStore : IHostedService
             if (transcript.Complete && lines.Count > 0)
             {
                 Write(PathOf(key, "srt"), Srt(lines));
-                _complete[key] = of;
+                _complete[key] = (of, transcript.Language);
             }
             else
             {
@@ -272,7 +281,7 @@ public sealed class KeptStore : IHostedService
                     }
                     else if (File.Exists(PathOf(key, "srt")))
                     {
-                        _complete[key] = saved.Of;
+                        _complete[key] = (saved.Of, saved.Language);
                     }
                 }
             }

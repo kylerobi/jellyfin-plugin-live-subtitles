@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Api;
 [ApiController]
 [Authorize]
 [Route("LiveSubtitles")]
-public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library, AppText text, KeptStore kept, IMediaSourceManager sources, Wanted wanted) : ControllerBase
+public class LiveSubtitlesController(Listener listener, ModelStore models, Translator translator, ILibraryManager library, AppText text, KeptStore kept, IMediaSourceManager sources, Wanted wanted) : ControllerBase
 {
     private const string Admin = "RequiresElevation";
 
@@ -21,7 +21,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
     public sealed record ListenBody(Guid? ItemId, string? SourceId, int? AudioIndex, string? PlaySession, [Range(0, 1e6)] double At);
 
     /// <summary>Gets the signed-in user, or null for an API key.</summary>
-    private Guid? UserId => Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var id) && id != Guid.Empty ? id : null;
+    private Guid? UserId => Wanted.UserOf(User);
 
     private string? Device => User.FindFirst("Jellyfin-DeviceId")?.Value;
 
@@ -63,7 +63,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
 
         var all = sources.GetStaticMediaSources(video, false);
         var version = all.FirstOrDefault(s => string.Equals(s.Id, source, StringComparison.OrdinalIgnoreCase)) ?? all.FirstOrDefault();
-        return version is null ? NotFound() : Ok(new { Missing = wanted.Missing(User, version, audio, out _) });
+        return version is null ? NotFound() : Ok(wanted.For(user, version, audio) is var choice ? new { Missing = choice.Offer, choice.Into } : null);
     }
 
     /// <summary>Starts making subtitles from the sound of what this player shows.</summary>
@@ -82,7 +82,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
             return NotFound();
         }
 
-        return listener.Start(Owner, Device, body.PlaySession, video, body.SourceId, body.AudioIndex, body.At) is { } started
+        return listener.Start(Owner, Device, body.PlaySession, video, body.SourceId, body.AudioIndex, body.At, wanted.Language(user)) is { } started
             ? Ok(Show(started, 0))
             : NotFound();
     }
@@ -151,6 +151,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
         {
             SpeechEngine.Supported,
             Model = new { model.Id, model.Megabytes, Ready = ModelStore.Find(model) is not null, Shared = ModelStore.IsShared(model), models.Progress, models.Error },
+            Translation = new { Translator.Supported, Translator.On, Translator.Megabytes, Translator.Ready, translator.Progress, translator.Error, Translator.Crashed },
             Gpu = new { GpuChoice.Problem, None = SpeechEngine.NoGpu, Found = SpeechEngine.GpuFound },
             Kept = new { Count = count, Bytes = bytes },
             listener.Count,
@@ -168,6 +169,16 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
             models.Start(ModelStore.Chosen);
         }
 
+        return NoContent();
+    }
+
+    /// <summary>Downloads the translation model now. Also lets it be tried again after a crash.</summary>
+    [Authorize(Policy = Admin)]
+    [HttpPost("Admin/Translation")]
+    public ActionResult DownloadTranslation()
+    {
+        Translator.Reset();
+        translator.Start();
         return NoContent();
     }
 

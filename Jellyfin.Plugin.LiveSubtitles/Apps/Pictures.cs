@@ -8,6 +8,7 @@ using Jellyfin.Plugin.LiveSubtitles.Listening;
 using Jellyfin.Plugin.LiveSubtitles.Services;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Streaming;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -18,7 +19,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Apps;
 /// an app. ffmpeg can't go on without the next picture, so it waits by itself until the words are there: nothing is made ahead,
 /// and the words are never late in the picture.
 /// </summary>
-public sealed partial class Pictures(Listener listener, AudioReader reader, IMediaEncoder encoder, ILogger<Pictures> logger)
+public sealed partial class Pictures(Listener listener, AudioReader reader, IMediaEncoder encoder, Wanted wanted, IHttpContextAccessor requests, ILogger<Pictures> logger)
 {
     private const double PerSecond = 4;
 
@@ -66,6 +67,7 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
 
     private async Task<TranscodingJob> StartAsync(ITranscodeManager inner, MethodInfo method, object?[] arguments, StreamState state, string output, string command, TranscodingJobType type)
     {
+        var to = wanted.Language(requests.HttpContext is { } context ? Wanted.UserOf(context.User) : null);
         var over = new CancellationTokenSource();
         var address = Path.Combine(Path.GetTempPath(), $"lsub-{Guid.NewGuid():N}.sock");
         Socket? door = null;
@@ -80,7 +82,7 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
             }
 
             door.Listen(1);
-            feed = await PrepareAsync(state, command, over.Token).ConfigureAwait(false);
+            feed = (await PrepareAsync(state, command, over.Token).ConfigureAwait(false)) with { To = to };
             arguments[2] = OwnInput().Replace(
                 command,
                 string.Create(CultureInfo.InvariantCulture, $" -probesize 32 -analyzeduration 0 -threads 1 -f image2pipe -c:v png -framerate {PerSecond} -itsoffset {feed.Origin + feed.Shift:0.000} -i \"unix:{address}\" ").Replace("$", "$$", StringComparison.Ordinal),
@@ -112,7 +114,11 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
     /// <param name="Shift">What ffmpeg's clock says more than ours.</param>
     /// <param name="End">Where the video ends.</param>
     /// <param name="Sound">What to listen to, or null when there's nothing.</param>
-    private sealed record Feed(double Origin, double Shift, double End, bool Live, ISound? Sound, StreamState State);
+    private sealed record Feed(double Origin, double Shift, double End, bool Live, ISound? Sound, StreamState State)
+    {
+        /// <summary>Gets the language to translate to, or null.</summary>
+        public string? To { get; init; }
+    }
 
     private async Task<Feed> PrepareAsync(StreamState state, string command, CancellationToken cancellationToken)
     {
@@ -170,7 +176,7 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
             using var drawing = new Drawing(feed.State.SubtitleStream!.Width ?? 1920, feed.State.SubtitleStream.Height ?? 1080);
             if (feed.Sound is { } sound)
             {
-                viewer = listener.Start($"app/{feed.State.Request.DeviceId}", sound, feed.State.AudioStream?.Language, feed.Origin, true);
+                viewer = listener.Start($"app/{feed.State.Request.DeviceId}", sound, feed.State.AudioStream?.Language, feed.Origin, feed.To, true);
             }
 
             Socket ffmpeg;

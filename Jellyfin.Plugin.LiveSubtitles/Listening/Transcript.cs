@@ -31,6 +31,9 @@ public sealed class Transcript
     /// <summary>Gets or sets under which name it's kept, or null when it isn't.</summary>
     internal string? Key { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether it turned out to say the same as the one it's a translation of, so it needn't be kept.</summary>
+    internal bool Same { get; set; }
+
     /// <summary>Gets what it belongs to.</summary>
     internal object? Of { get; init; }
 

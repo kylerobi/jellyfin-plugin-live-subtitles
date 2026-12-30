@@ -127,7 +127,12 @@
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label"><input is="emby-checkbox" id="OnlyWhenMissing" type="checkbox"><span>Only when there are no subtitles in the person's language</span></label>
-                    <div class="fieldDescription checkboxFieldDescription">For movies and shows, in every player. The language is the preferred subtitle language in each person's Jellyfin settings, or the spoken language if they have none. Forced subtitles and ones for signs and songs don't count, and neither do ones without a language.</div>
+                    <div class="fieldDescription checkboxFieldDescription">For movies and shows, in every player. The language is the preferred subtitle language in each person's Jellyfin settings. If they have none, it's this server's own metadata language, or the spoken one when translating is off. Forced subtitles and ones for signs and songs don't count, and neither do ones without a language.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="Translate" type="checkbox"><span>Translate them into the person's language</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">When another language is spoken. The language is the preferred subtitle language in each person's Jellyfin settings, or this server's own metadata language if they have none. This runs on the server's processor, about 80 languages, and nothing is sent anywhere. The first time it downloads a translation model of 1.3 GB, and it needs about 2 GB of memory while someone uses it. Translations have more mistakes and take longer. When this is off, the subtitles are in the language that is spoken.</div>
+                    <div class="fieldDescription checkboxFieldDescription"><span id="TranslationState"></span> <button is="emby-button" type="button" id="DownloadTranslation" class="raised emby-button" hidden>Download now</button></div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label"><input is="emby-checkbox" id="Apps" type="checkbox"><span>Offer them in TV apps and other apps too</span></label>
@@ -146,7 +151,7 @@
                         <option value="base">Recommended (142 MB)</option>
                         <option value="small">Most accurate (466 MB): several times slower</option>
                     </select>
-                    <div class="fieldDescription">It understands about 100 languages. A model that Subtitle Timing Fix already downloaded is used from there. Otherwise it's downloaded from huggingface.co the first time.</div>
+                    <div class="fieldDescription">It understands about 100 languages. A model that Subtitle Timing Fix already downloaded is used from there. Otherwise it's downloaded from huggingface.co the first time. When speech is translated, the most accurate one makes the biggest difference.</div>
                 </div>
                 <div class="selectContainer">
                     <label class="selectLabel" for="Processor">Turn speech into text on</label>
@@ -198,6 +203,15 @@
                         : loading ? 'Downloading the speech model: ' + Math.round(m.Progress * 100) + ' %'
                         : (m.Error ? m.Error + ' ' : '') + 'The speech model (' + m.Megabytes + ' MB) will be downloaded the first time it\'s needed.';
                     $('Download').hidden = m.Ready || loading;
+                    var t = s.Translation;
+                    var fetching = t.Progress !== null && t.Progress !== undefined;
+                    $('TranslationState').textContent = !t.Supported ? 'This server\'s processor can\'t do this: it has no AVX2. In a virtual machine, the processor type "host" may help.'
+                        : t.Crashed ? 'Jellyfin stopped the last time the translation model was loaded, so it isn\'t used now.'
+                        : t.Ready ? 'The translation model is ready.'
+                        : fetching ? 'Downloading the translation model: ' + Math.round(t.Progress * 100) + ' %'
+                        : (t.Error ? t.Error + ' ' : '') + 'The translation model (' + t.Megabytes + ' MB) will be downloaded the first time it\'s needed.';
+                    $('DownloadTranslation').hidden = !t.Supported || fetching || (t.Ready && !t.Crashed);
+                    $('DownloadTranslation').textContent = t.Crashed ? 'Try it again' : 'Download now';
                     var cpu = $('Processor').value === 'cpu';
                     $('GpuState').textContent = s.Gpu.Problem ? s.Gpu.Problem : cpu ? '' : s.Gpu.Found ? 'The graphics card is used.'
                         : s.Gpu.None ? 'No graphics card that can do this was found, so the processor does it.' : 'The graphics card is looked for the first time someone turns them on.';
@@ -205,13 +219,17 @@
                     $('Now').textContent = s.Count ? 'Now: ' + s.Count + (s.Count === 1 ? ' player' : ' players') + ', ' + s.Load + '% of what the server can do.' : '';
                     $('Kept').textContent = s.Kept.Count ? 'Kept now: ' + s.Kept.Count + ' (' + (s.Kept.Bytes < 1048576 ? Math.ceil(s.Kept.Bytes / 1024) + ' KB' : (s.Kept.Bytes / 1048576).toFixed(1) + ' MB') + ').' : '';
                     $('Forget').hidden = !s.Kept.Count;
-                    if (loading || s.Count) timer = setTimeout(loadStatus, loading ? 1500 : 5000);
+                    if (loading || fetching || s.Count) timer = setTimeout(loadStatus, loading || fetching ? 1500 : 5000);
                 });
             }
 
             $('Download').addEventListener('click', function () {
                 $('Download').hidden = true;
                 post('Admin/Model').then(function () { setTimeout(loadStatus, 500); });
+            });
+            $('DownloadTranslation').addEventListener('click', function () {
+                $('DownloadTranslation').hidden = true;
+                post('Admin/Translation').then(function () { setTimeout(loadStatus, 500); });
             });
             $('RetryGpu').addEventListener('click', function () { post('Admin/Gpu/Reset').then(loadStatus); });
 
@@ -223,7 +241,7 @@
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'OnlyWhenMissing', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { $(k).checked = c[k]; });
+                    ['LiveTv', 'Videos', 'OnlyWhenMissing', 'Translate', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { $(k).checked = c[k]; });
                     ['Model', 'Processor', 'Limit', 'Threads'].forEach(function (k) { $(k).value = c[k]; });
                     return loadStatus();
                 }).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
@@ -234,7 +252,7 @@
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'OnlyWhenMissing', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { c[k] = $(k).checked; });
+                    ['LiveTv', 'Videos', 'OnlyWhenMissing', 'Translate', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { c[k] = $(k).checked; });
                     c.Model = $('Model').value;
                     c.Processor = $('Processor').value;
                     c.Limit = $('Limit').value = Math.min(100, Math.max(10, parseInt($('Limit').value, 10) || 85));

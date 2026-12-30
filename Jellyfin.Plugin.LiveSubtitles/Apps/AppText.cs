@@ -18,7 +18,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Apps;
 /// Live Subtitles as text, for apps that can take them in pieces (HLS). The video isn't converted: Jellyfin sends it as it is,
 /// and the app asks for the words of a few seconds at a time. An answer waits until those words are there.
 /// </summary>
-public sealed partial class AppText(Listener listener, AudioReader reader, IMediaSourceManager sources, ILibraryManager library, ITranscodeManager transcodes, ILogger<AppText> logger)
+public sealed partial class AppText(Listener listener, AudioReader reader, IMediaSourceManager sources, ILibraryManager library, ITranscodeManager transcodes, Wanted wanted, ILogger<AppText> logger)
 {
     /// <summary>The length of a piece of a movie or show, in seconds.</summary>
     private const int Piece = 6;
@@ -359,11 +359,11 @@ public sealed partial class AppText(Listener listener, AudioReader reader, IMedi
 
             if (sound is not null)
             {
-                return playing.Viewer = listener.Start($"app/{playing.Device}", sound, null, at, true);
+                return playing.Viewer = listener.Start($"app/{playing.Device}", sound, null, at, wanted.Language(user), true);
             }
 
             return await FileAsync(playing, user, cancellationToken).ConfigureAwait(false) is { } file && listener.SoundOf(file.Source, playing.Audio) is { } found
-                ? playing.Viewer = listener.Start($"app/{playing.Device}", found.Sound, found.Language, at, true)
+                ? playing.Viewer = listener.Start($"app/{playing.Device}", found.Sound, found.Language, at, wanted.Language(user), true)
                 : null;
         }
         finally

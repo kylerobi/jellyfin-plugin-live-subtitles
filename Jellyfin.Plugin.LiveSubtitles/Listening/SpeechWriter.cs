@@ -26,6 +26,9 @@ public sealed class SpeechWriter(Func<SpeechEngine> engine, string? language, bo
     /// <summary>Gets the language that is spoken, once it's known.</summary>
     public string? Language => _language;
 
+    /// <summary>Gets the language it's probably in, before that's sure.</summary>
+    public string? Guess => _language ?? _guesses.LastOrDefault();
+
     /// <summary>Gets from where on sound hasn't been turned into subtitles yet.</summary>
     public double Start => _cutter.Start;
 

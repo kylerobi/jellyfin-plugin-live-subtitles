@@ -5,9 +5,9 @@ public static class Engines
 {
     private static readonly Lock First = new();
 
-    private static string LibraryFolder => Path.GetDirectoryName(typeof(Plugin).Assembly.Location)!;
+    internal static string LibraryFolder => Path.GetDirectoryName(typeof(Plugin).Assembly.Location)!;
 
-    private static int Threads => Plugin.Instance?.Configuration.Threads is > 0 and var chosen
+    internal static int Threads => Plugin.Instance?.Configuration.Threads is > 0 and var chosen
         ? Math.Min(chosen, Environment.ProcessorCount)
         : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
 

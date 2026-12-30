@@ -16,6 +16,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.AddSingleton<ModelStore>();
+        serviceCollection.AddSingleton<Translator>();
         serviceCollection.AddHostedService<GpuChoice>();
         serviceCollection.AddSingleton<AudioReader>();
         serviceCollection.AddSingleton<KeptStore>();

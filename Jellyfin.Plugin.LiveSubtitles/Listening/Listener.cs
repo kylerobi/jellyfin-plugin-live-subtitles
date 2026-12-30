@@ -20,6 +20,7 @@ public sealed class Viewer
     private double _at;
     private double _done;
     private bool _paused;
+    private string? _message;
     private long _told = Stopwatch.GetTimestamp();
 
     public Guid Id { get; } = Guid.NewGuid();
@@ -37,7 +38,12 @@ public sealed class Viewer
     /// <summary>Gets starting, running, unavailable (the server is too busy), failed or ended.</summary>
     public string State { get; private set; } = "starting";
 
-    public string? Message { get; set; }
+    /// <summary>Gets or sets what to tell the person. Once it's over, why stays.</summary>
+    public string? Message
+    {
+        get => _message;
+        set => _message = Over ? _message : value;
+    }
 
     /// <summary>Gets or sets up to where the channel is there now, in the player's time.</summary>
     public double Edge { get; set; }
@@ -61,6 +67,18 @@ public sealed class Viewer
     /// <summary>Gets what was heard so far, by this one, others and earlier ones.</summary>
     public Transcript Words { get; init; } = new();
 
+    /// <summary>Gets what the person sees: the same, or a translation of it.</summary>
+    public required Transcript Shown { get; init; }
+
+    /// <summary>Gets the language to translate to (two-letter code), or null.</summary>
+    public string? To { get; init; }
+
+    /// <summary>Gets or sets the language that seems to be spoken, as long as that isn't sure.</summary>
+    public string? Guess { get; set; }
+
+    /// <summary>Gets or sets how long translating a few words took at most, lately.</summary>
+    public double Delay { get; set; }
+
     /// <summary>Gets a value indicating whether nobody is watching: it only listens to the little that is still missing.</summary>
     public bool Filling { get; init; }
 
@@ -68,10 +86,10 @@ public sealed class Viewer
     public bool Hurry { get; init; }
 
     /// <summary>Up to where everything from this time on has been listened to, or the time itself when nothing has.</summary>
-    public double HeardFrom(double at) => Words.HeardFrom(at);
+    public double HeardFrom(double at) => Shown.HeardFrom(at);
 
     /// <summary>Whether the words of this moment are there.</summary>
-    public bool Knows(double at) => (Live ? Done : HeardFrom(at)) >= at + 0.3;
+    public bool Knows(double at) => (Live && Shown == Words ? Done : HeardFrom(at)) >= at + 0.3;
 
     public CancellationTokenSource Stop { get; } = new();
 
@@ -102,18 +120,32 @@ public sealed class Viewer
         }
     }
 
-    public IReadOnlyList<Line> After(int count) => Words.Skip(count);
+    public IReadOnlyList<Line> After(int count) => Shown.Skip(count);
 
-    public IReadOnlyList<Line> Between(double from, double to) => Words.Between(from, to);
+    public IReadOnlyList<Line> Between(double from, double to) => Shown.Between(from, to);
 
-    public string? LineAt(double at) => Words.LineAt(at);
+    public string? LineAt(double at) => Shown.LineAt(at);
 
-    public void Running() => State = "running";
+    public void Running()
+    {
+        lock (_lock)
+        {
+            State = Over ? State : "running";
+        }
+    }
 
+    /// <summary>Ends it. The first reason counts.</summary>
     public void End(string state, string? message)
     {
-        Message = message;
-        State = state;
+        lock (_lock)
+        {
+            if (!Over)
+            {
+                Message = message;
+                State = state;
+            }
+        }
+
         Load = 0;
     }
 }
@@ -125,6 +157,7 @@ public sealed class Viewer
 public sealed class Listener(
     AudioReader reader,
     ModelStore models,
+    Translator translator,
     IMediaSourceManager sources,
     ITranscodeManager transcodes,
     ILocalizationManager languages,
@@ -185,7 +218,8 @@ public sealed class Listener(
     /// <param name="sourceId">Which version of it.</param>
     /// <param name="audioIndex">The chosen sound, by Jellyfin's number.</param>
     /// <param name="at">Where the player is.</param>
-    public Viewer? Start(string owner, string? device, string? playSession, Video? video, string? sourceId, int? audioIndex, double at)
+    /// <param name="to">The language to translate to, or null.</param>
+    public Viewer? Start(string owner, string? device, string? playSession, Video? video, string? sourceId, int? audioIndex, double at, string? to)
     {
         foreach (var old in _all.Values.Where(l => l.Over && l.Quiet > TimeSpan.FromMinutes(2)).ToList())
         {
@@ -217,7 +251,7 @@ public sealed class Listener(
             (sound, language) = found;
         }
 
-        return Start(owner, sound, language, at, device: device);
+        return Start(owner, sound, language, at, to, device: device);
     }
 
     /// <summary>The sound of a movie or episode, and its language.</summary>
@@ -236,10 +270,12 @@ public sealed class Listener(
     internal static int IndexInFile(MediaSourceInfo source, MediaStream voice) => source.MediaStreams.Count(s => !s.IsExternal && s.Index < voice.Index);
 
     /// <summary>Starts with this sound.</summary>
-    public Viewer Start(string owner, ISound sound, string? language, double at, bool drawn = false, string? device = null)
+    public Viewer Start(string owner, ISound sound, string? language, double at, string? to, bool drawn = false, string? device = null)
     {
-        var words = sound is FileSound file ? kept.Take(file.Path, file.Stream) : new Transcript();
-        var listening = new Viewer { Owner = owner, Live = sound.Live, Done = at, Drawn = drawn, Words = words, Device = device };
+        var file = sound as FileSound;
+        var words = file is null ? new Transcript() : kept.Take(file.Path, file.Stream);
+        (to, var shown) = Translated(words, file, Code(language), to);
+        var listening = new Viewer { Owner = owner, Live = sound.Live, Done = at, Drawn = drawn, Words = words, Shown = shown, To = to, Device = device };
         listening.Tell(at, false);
         _ = Task.Run(() => RunAsync(listening, sound, Code(language)), CancellationToken.None);
         _all[listening.Id] = listening;
@@ -247,12 +283,14 @@ public sealed class Listener(
     }
 
     /// <summary>Listens to everything in a movie or episode that wasn't heard before, as fast as it goes.</summary>
-    public Viewer MakeWhole(FileSound sound, string? language)
+    public Viewer MakeWhole(FileSound sound, string? language, string? to)
     {
-        var making = new Viewer { Owner = "nobody", Live = false, Filling = true, Hurry = true, Words = kept.Take(sound.Path, sound.Stream) };
-        if (making.Words.Complete)
+        var words = kept.Take(sound.Path, sound.Stream);
+        (to, var shown) = Translated(words, sound, Code(language), to);
+        var making = new Viewer { Owner = "nobody", Live = false, Filling = true, Hurry = true, Words = words, Shown = shown, To = to };
+        if (shown.Complete)
         {
-            kept.Release(making.Words);
+            Release(making);
             making.End("ended", null);
         }
         else
@@ -261,6 +299,19 @@ public sealed class Listener(
         }
 
         return making;
+    }
+
+    /// <summary>What to show, and in which language if that's a translation. While it isn't known what is spoken, it may turn out to be the same.</summary>
+    private (string? To, Transcript Shown) Translated(Transcript words, FileSound? sound, string? language, string? to)
+        => Translator.On && Translator.NameOf(to) is not null && (language ?? words.Language) is var spoken && (spoken is null || Translator.Can(spoken, to))
+            ? (to, sound is null ? new Transcript() : kept.Take(sound.Path, sound.Stream, to))
+            : (null, words);
+
+    /// <summary>Saves what was made, and says whether nobody else is using it.</summary>
+    private bool Release(Viewer viewer)
+    {
+        var alone = kept.Release(viewer.Words);
+        return viewer.Shown == viewer.Words ? alone : kept.Release(viewer.Shown) | alone;
     }
 
     /// <summary>Two-letter code that the speech model knows, or null when the language is unknown.</summary>
@@ -279,8 +330,40 @@ public sealed class Listener(
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(listening.Stop.Token, lifetime.ApplicationStopping);
         var counted = false;
+        Task preparing = Task.CompletedTask, translating = Task.CompletedTask;
         try
         {
+            if (listening.To is not null)
+            {
+                // A channel doesn't wait, and a download takes long. Otherwise both models are loaded at the same time.
+                var first = language is not null && (listening.Live || !Translator.Ready);
+                if (first)
+                {
+                    preparing = PrepareAsync(listening, stop.Token);
+                    if (!Translator.Ready)
+                    {
+                        await preparing.ConfigureAwait(false);
+                    }
+                }
+
+                translating = Task.Run(() => TranslateAsync(listening, language, first, stop.Token), CancellationToken.None);
+            }
+
+            while (listening is { Filling: true, Words.Complete: true, Over: false })
+            {
+                if (listening.Shown.Complete)
+                {
+                    listening.End("ended", null); // only the translation was missing
+                }
+
+                await Task.Delay(200, stop.Token).ConfigureAwait(false);
+            }
+
+            if (listening.Over)
+            {
+                return;
+            }
+
             if (!listening.Live && !listening.Filling && !await UntilNeededAsync(listening, stop.Token).ConfigureAwait(false))
             {
                 return;
@@ -313,8 +396,9 @@ public sealed class Listener(
             var model = await download.WaitAsync(stop.Token).ConfigureAwait(false);
             listening.Message = null;
             await PrepareAsync(model, card, stop.Token).ConfigureAwait(false);
+            await preparing.ConfigureAwait(false);
             using var helping = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            var help = listening.Hurry && _onGpu && Plugin.Instance?.Configuration.ProcessorToo == true && sound is FileSound whole
+            var help = listening.Hurry && _onGpu && !listening.Words.Complete && Plugin.Instance?.Configuration.ProcessorToo == true && sound is FileSound whole
                 ? Task.Run(() => HelpAsync(listening.Words, whole, language, model, helping.Token), CancellationToken.None)
                 : Task.CompletedTask;
             try
@@ -330,6 +414,10 @@ public sealed class Listener(
         catch (OperationCanceledException)
         {
             listening.End("ended", null);
+        }
+        catch (TranslationException ex)
+        {
+            listening.End("failed", ex.Message);
         }
         catch (TimeoutException)
         {
@@ -349,9 +437,12 @@ public sealed class Listener(
                 _ = Task.Run(PutAwayAsync, CancellationToken.None);
             }
 
-            if (kept.Release(listening.Words) && listening is { State: "ended", Filling: false } && sound is FileSound file)
+            await stop.CancelAsync().ConfigureAwait(false);
+            await translating.ConfigureAwait(false);
+            _ = preparing.ContinueWith(t => t.Exception, TaskScheduler.Default); // it was told already
+            if (Release(listening) && listening is { State: "ended", Filling: false } && sound is FileSound file)
             {
-                FillIn(listening.Words, file, language);
+                FillIn(listening, file, language);
             }
         }
     }
@@ -359,11 +450,16 @@ public sealed class Listener(
     /// <summary>Waits while everything the person sees soon was heard before. False when they're gone.</summary>
     private static async Task<bool> UntilNeededAsync(Viewer listening, CancellationToken cancellationToken)
     {
-        while (listening.At is var at && listening.HeardFrom(at) > at + Ahead)
+        while (listening.At is var at && listening.Words.HeardFrom(at) > at + Ahead)
         {
             if (listening.Quiet > Gone)
             {
                 listening.End("ended", null);
+                return false;
+            }
+
+            if (listening.Over)
+            {
                 return false;
             }
 
@@ -382,23 +478,189 @@ public sealed class Listener(
     /// People skip the beginning and stop at the credits. When only a little is missing, that is listened to afterwards, so
     /// there's a whole subtitle file, for which no app needs the video converted.
     /// </summary>
-    private void FillIn(Transcript words, FileSound sound, string? language)
+    private void FillIn(Viewer viewer, FileSound sound, string? language)
     {
-        bool Worth(Transcript heard) => heard is { Key: not null, Complete: false } && heard.Length() > sound.Edge * MostlyHeard;
-        if (!Worth(words) || lifetime.ApplicationStopping.IsCancellationRequested)
+        bool Worth(Viewer heard) => heard.Shown is { Key: not null, Complete: false, Same: false } && heard.Shown.Length() > sound.Edge * MostlyHeard;
+        if (!Worth(viewer) || lifetime.ApplicationStopping.IsCancellationRequested)
         {
             return;
         }
 
         var again = kept.Take(sound.Path, sound.Stream);
-        if (!Worth(again))
+        var (to, shown) = Translated(again, sound, language, viewer.To);
+        var filling = new Viewer { Owner = "nobody", Live = false, Filling = true, Words = again, Shown = shown, To = to };
+        if (!Worth(filling))
         {
-            kept.Release(again); // the file was replaced, for example
+            Release(filling); // the file was replaced, for example
             return;
         }
 
-        var filling = new Viewer { Owner = "nobody", Live = false, Filling = true, Words = again };
         _ = Task.Run(() => RunAsync(filling, sound, language), CancellationToken.None);
+    }
+
+    /// <summary>Gets the translation model ready, so that isn't what the first words wait for.</summary>
+    private async Task PrepareAsync(Viewer viewer, CancellationToken cancellationToken)
+    {
+        // The words may be there already, translated. Then there's no need for it.
+        if (!viewer.Live && viewer.Shown.HeardFrom(viewer.At) > viewer.At + Ahead && !viewer.Filling)
+        {
+            return;
+        }
+
+        var download = translator.Start();
+        while (!download.IsCompleted)
+        {
+            viewer.Message = $"Downloading the translation model ({Translator.Megabytes} MB, only the first time): {(translator.Progress ?? 0) * 100:0} %…";
+            await Task.WhenAny(download, Task.Delay(1000, cancellationToken)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (viewer.Quiet > Gone && !viewer.Filling)
+            {
+                throw new OperationCanceledException(); // they're gone; the download goes on
+            }
+        }
+
+        await download.ConfigureAwait(false);
+        viewer.Message = null;
+        await translator.PrepareAsync(viewer.To!, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Translates what was heard, a few sentences at a time, from where the player is.</summary>
+    private async Task TranslateAsync(Viewer viewer, string? language, bool prepared, CancellationToken cancellationToken)
+    {
+        var (words, shown, to) = (viewer.Words, viewer.Shown, viewer.To!);
+        var part = shown.Begin(viewer.At);
+        double missed = 0;
+        try
+        {
+            if (language is not null && !prepared)
+            {
+                await PrepareAsync(viewer, cancellationToken).ConfigureAwait(false);
+                prepared = true;
+            }
+
+            while (!viewer.Over)
+            {
+                var end = part.To;
+                var from = shown.After(viewer.Filling ? 0 : viewer.At);
+                if (from > end + 0.01 || from < end - 0.01)
+                {
+                    // Too late for these, unless the person went somewhere else.
+                    missed = from < end || from > end + 15 ? 0 : words.After(end) > end + 1 ? missed + from - end : missed;
+                    if (missed > 25 && !viewer.Filling)
+                    {
+                        logger.LogInformation("Stopped making Live Subtitles: this server is too slow to translate them");
+                        viewer.End("unavailable", "This server is too busy to translate subtitles at this time.");
+                        return;
+                    }
+
+                    part = shown.Begin(from);
+                }
+
+                if (words.Finish < double.MaxValue)
+                {
+                    shown.End(words.Finish);
+                }
+
+                // First where the words end, then which ones there are: more may be added in between.
+                var heard = words.After(from);
+                var goesOn = part.To > part.From;
+                var lines = heard <= from ? [] : words.Between(from, heard).Where(l => goesOn ? l.Start >= from - 0.01 : l.End > from + 0.3).OrderBy(l => l.Start).ToList();
+                if (lines.Count == 0)
+                {
+                    if (heard > from)
+                    {
+                        shown.Add(part, heard, []); // nobody talks
+                    }
+
+                    await Task.Delay(viewer.Live ? 100 : 200, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                // On a channel there's no time to wait for the end of a sentence.
+                var done = heard >= words.Finish - 0.5;
+                var groups = Sentences.Of(lines, heard);
+                var ready = groups.TakeWhile(g => g.Whole || done || viewer.Live || g.Lines[0].Start < viewer.At + 6).Take(LanguageModel.AtOnce).ToList();
+
+                // Together they take much less time, so when nobody waits for these yet, it waits for more.
+                var soon = viewer.Filling ? shown.Length() < 30 : ready.Count > 0 && ready[0].Lines[0].Start < viewer.At + 20;
+                if (ready.Count == 0 || (ready.Count < LanguageModel.AtOnce && !done && !viewer.Live && !soon))
+                {
+                    await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                var spoken = language ?? words.Language ?? viewer.Guess;
+                if (spoken is null && !done && !viewer.Live && ready[0].Lines[0].Start > viewer.At + 6)
+                {
+                    await Task.Delay(200, cancellationToken).ConfigureAwait(false); // it hasn't heard enough to know
+                    continue;
+                }
+
+                if (!Translator.Can(spoken, to))
+                {
+                    shown.Same = words.Language is not null;
+                    shown.Language = spoken;
+                    shown.Add(part, ready[^1].To, ready.SelectMany(g => g.Lines));
+                    continue;
+                }
+
+                if (!prepared)
+                {
+                    await PrepareAsync(viewer, cancellationToken).ConfigureAwait(false);
+                    prepared = true;
+                    continue;
+                }
+
+                // Someone who watches the same may be translating this at the moment, so look again when it's our turn.
+                // Without a graphics card, listening and translating take turns: at the same time they only slow each other down.
+                var turns = !_onGpu && Count > 0;
+                if (turns)
+                {
+                    await _one.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                var watch = Stopwatch.StartNew();
+                string?[] made;
+                try
+                {
+                    made = await translator.TranslateAsync(ready.Select(g => g.Text).ToList(), to, () => shown.After(from) <= from + 0.01, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (turns)
+                    {
+                        _one.Release();
+                    }
+                }
+
+                if (made.Length == 0)
+                {
+                    continue;
+                }
+
+                viewer.Delay = Math.Max(viewer.Delay * 0.95, watch.Elapsed.TotalSeconds);
+                shown.Language = to;
+                shown.Same = false;
+                missed = ready[^1].To > viewer.At ? 0 : missed;
+                for (var i = 0; i < made.Length; i++)
+                {
+                    shown.Add(part, ready[i].To, made[i] is { } text ? ready[i].With(text) : ready[i].Lines);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Nobody is watching any more.
+        }
+        catch (TranslationException ex)
+        {
+            viewer.End("failed", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Couldn't translate Live Subtitles");
+            viewer.End("failed", "These subtitles couldn't be translated. The details are in Jellyfin's log.");
+        }
     }
 
     /// <summary>The processor starts at the end of the video and works towards the graphics card, a few minutes at a time.</summary>
@@ -471,7 +733,7 @@ public sealed class Listener(
         live?.Refresh();
 
         // On a channel the player goes back a little, so start there.
-        double Behind() => live is null ? 0 : live.LongestPiece + SpeechWriter.LongestInHurry + 2 + Math.Min(6, highest);
+        double Behind() => live is null ? 0 : live.LongestPiece + SpeechWriter.LongestInHurry + 2 + Math.Min(6, highest) + (listening.To is null ? 0 : Math.Clamp(listening.Delay, 1.5, 6));
         var from = !sound.Live ? words.After(listening.At) : live is null ? listening.At : Math.Max(0, Math.Min(listening.At, live.Edge - Behind()));
         writer.MoveTo(from);
         var heard = words.Begin(from);
@@ -484,6 +746,11 @@ public sealed class Listener(
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (listening.Over)
+            {
+                return; // it couldn't be translated
+            }
+
             if (listening.Quiet > Gone)
             {
                 listening.End("ended", null);
@@ -498,8 +765,14 @@ public sealed class Listener(
             {
                 if (words.Complete)
                 {
-                    listening.End("ended", null);
-                    return;
+                    if (listening.Shown.Complete)
+                    {
+                        listening.End("ended", null);
+                        return;
+                    }
+
+                    await Task.Delay(200, cancellationToken).ConfigureAwait(false); // the last ones are being translated
+                    continue;
                 }
 
                 listening.Tell(words.After(0), true);
@@ -514,6 +787,10 @@ public sealed class Listener(
             {
                 saved = Stopwatch.GetTimestamp();
                 kept.Save(words);
+                if (listening.Shown != words)
+                {
+                    kept.Save(listening.Shown);
+                }
             }
 
             // The person went somewhere else in the video, or it goes faster than the words can be recognized.
@@ -673,8 +950,9 @@ public sealed class Listener(
                     return;
                 }
 
-                words.Add(heard, writer.Start, made.Lines);
                 words.Language = writer.Language;
+                listening.Guess = writer.Guess;
+                words.Add(heard, writer.Start, made.Lines);
                 listening.Done = writer.Start;
 
                 // Is this server fast enough, together with the others?

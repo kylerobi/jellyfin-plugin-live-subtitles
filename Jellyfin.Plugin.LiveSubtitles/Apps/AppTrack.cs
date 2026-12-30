@@ -133,26 +133,29 @@ public static class AppTrack
 
         var index = streams.Max(s => s.Index) + 1;
         var files = context.RequestServices.GetRequiredService<AppFile>();
+        var byFile = files.Loads(context) && !context.Items.ContainsKey(NoFileKey) && !IsVideo(context.Request.Path);
+        string? spoken = null;
+        if ((byFile && live)
+            || (!live && !IsVideo(context.Request.Path) && !context.RequestServices.GetRequiredService<Wanted>().Missing(context.User, source, Chosen(context, source), out spoken)))
+        {
+            return source; // a channel has no file, and real subtitles are better
+        }
+
         var copy = (MediaSourceInfo)Clone.Invoke(source, null)!;
         if (!live && !context.Items.ContainsKey(NoFileKey) && Whole(context, source) is { } file)
         {
             // Everything was heard before, so it's a subtitle file like any other: apps can show it without converting the video.
             files.Told(context, source.Id, index, Chosen(context, source));
-            copy.MediaStreams = [.. streams, AsFile(files.Loads(context) ? MadeTitle : Title, file, index)];
+            copy.MediaStreams = [.. streams, AsFile(files.Loads(context) ? (spoken is null ? MadeTitle : $"{spoken} subtitles from the sound (may be inaccurate)") : Title, file, index)];
             return copy;
         }
 
-        // An app that only takes a file gets one that is made when it's asked for. A channel can't have that.
-        if (files.Loads(context) && !context.Items.ContainsKey(NoFileKey) && !IsVideo(context.Request.Path))
+        // An app that only takes a file gets one that is made when it's asked for.
+        if (byFile)
         {
-            if (live)
-            {
-                return source;
-            }
-
             files.Told(context, source.Id, index, Chosen(context, source));
             var takes = source.RunTimeTicks < TimeSpan.TicksPerMinute * 45 ? "a minute" : "a few minutes";
-            copy.MediaStreams = [.. streams, AsFile($"Make subtitles from the sound (takes {takes})", FilePath, index)];
+            copy.MediaStreams = [.. streams, AsFile($"Make {(spoken is null ? string.Empty : spoken + " ")}subtitles from the sound (takes {takes})", FilePath, index)];
             return copy;
         }
 

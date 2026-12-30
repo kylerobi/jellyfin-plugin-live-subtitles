@@ -264,7 +264,7 @@ public sealed class Listener(
     }
 
     /// <summary>Two-letter code that the speech model knows, or null when the language is unknown.</summary>
-    private string? Code(string? language)
+    public string? Code(string? language)
     {
         if (string.IsNullOrWhiteSpace(language) || language.ToLowerInvariant() is "und" or "mis" or "mul" or "zxx" or "unk")
         {

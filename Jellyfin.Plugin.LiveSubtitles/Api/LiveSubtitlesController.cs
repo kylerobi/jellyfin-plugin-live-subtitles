@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Api;
 [ApiController]
 [Authorize]
 [Route("LiveSubtitles")]
-public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library, AppText text, KeptStore kept) : ControllerBase
+public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library, AppText text, KeptStore kept, IMediaSourceManager sources, Wanted wanted) : ControllerBase
 {
     private const string Admin = "RequiresElevation";
 
@@ -49,6 +49,21 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
         Response.Headers.CacheControl = "no-store";
         var settings = Plugin.Instance?.Configuration;
         return Ok(new { LiveTv = settings?.LiveTv == true && SpeechEngine.Supported, Videos = settings?.Videos == true && SpeechEngine.Supported });
+    }
+
+    /// <summary>Whether a movie or episode has no subtitles in the language that this person wants. Only then the player offers these.</summary>
+    [HttpGet("Missing/{id}")]
+    public ActionResult Missing([FromRoute] Guid id, [FromQuery] string? source, [FromQuery] int? audio)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (UserId is not { } user || id == Guid.Empty || library.GetItemById<BaseItem>(id, user) is not Video video)
+        {
+            return NotFound();
+        }
+
+        var all = sources.GetStaticMediaSources(video, false);
+        var version = all.FirstOrDefault(s => string.Equals(s.Id, source, StringComparison.OrdinalIgnoreCase)) ?? all.FirstOrDefault();
+        return version is null ? NotFound() : Ok(new { Missing = wanted.Missing(User, version, audio, out _) });
     }
 
     /// <summary>Starts making subtitles from the sound of what this player shows.</summary>

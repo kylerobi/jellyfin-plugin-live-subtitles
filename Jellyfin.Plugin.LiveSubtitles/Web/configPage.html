@@ -126,6 +126,10 @@
                     <div class="fieldDescription checkboxFieldDescription">People first see a warning that these subtitles can be less accurate and can slow down their stream, and that other subtitles are the better choice.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="OnlyWhenMissing" type="checkbox"><span>Only when there are no subtitles in the person's language</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">For movies and shows, in every player. The language is the preferred subtitle language in each person's Jellyfin settings, or the spoken language if they have none. Forced subtitles and ones for signs and songs don't count, and neither do ones without a language.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label"><input is="emby-checkbox" id="Apps" type="checkbox"><span>Offer them in TV apps and other apps too</span></label>
                     <div class="fieldDescription checkboxFieldDescription">Apps with a player of their own then list <b>Live Subtitles</b> as one more subtitle track. Jellyfin for Android TV gets the words as text, and the video stays as it is. For other apps the server draws the words into the picture, so it has to convert the video while they're on, which takes more of the graphics card. People who aren't allowed to have videos converted don't see it.<br>Apps that play every video themselves, such as Neptune and SenPlayer, only take a finished subtitle file. There it's called <b>Make subtitles from the sound</b>: when someone picks it, the plugin listens to the whole movie or episode as fast as the server can. That isn't possible for Live TV.</div>
                 </div>
@@ -219,7 +223,7 @@
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { $(k).checked = c[k]; });
+                    ['LiveTv', 'Videos', 'OnlyWhenMissing', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { $(k).checked = c[k]; });
                     ['Model', 'Processor', 'Limit', 'Threads'].forEach(function (k) { $(k).value = c[k]; });
                     return loadStatus();
                 }).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
@@ -230,7 +234,7 @@
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { c[k] = $(k).checked; });
+                    ['LiveTv', 'Videos', 'OnlyWhenMissing', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { c[k] = $(k).checked; });
                     c.Model = $('Model').value;
                     c.Processor = $('Processor').value;
                     c.Limit = $('Limit').value = Math.min(100, Math.max(10, parseInt($('Limit').value, 10) || 85));

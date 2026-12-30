@@ -24,6 +24,7 @@ Jellyfin's web client and the apps built on it draw the subtitles over the video
 | Neptune, SenPlayer and others that play every video themselves | As a finished subtitle file, made when it's picked | Stays as it is |
 | Most others, such as those for Apple TV, Roku and Samsung | Drawn into the picture | Converted by the server, which takes more of the graphics card or processor |
 
+- They're in the language that is spoken. An app that takes a finished file shows which one when it isn't the language you prefer.
 - Nothing is made in advance: only when someone turns them on.
 - It takes a few seconds longer to start or to go somewhere else in the video.
 - If the words aren't there in time, the video goes on without them for a moment.
@@ -66,6 +67,7 @@ Under **Dashboard → Live Subtitles**:
 | Setting | What it does |
 | --- | --- |
 | Offer them for Live TV, for movies and shows | Both on by default. |
+| Only when there are no subtitles in the person's language | On by default, for movies and shows in every player. The language is the preferred subtitle language in each person's Jellyfin settings, or the spoken language if they have none. Forced subtitles, ones for signs and songs, and ones without a language don't count. |
 | Offer them in TV apps and other apps too | On by default. Adds the subtitle track described above. |
 | Keep them for the next time | On by default. See above. |
 | Speech model | How well words are recognized, and how much work it is. **Automatic** uses one that is there already, or else the recommended one. It's downloaded from huggingface.co the first time (75, 142 or 466 MB) and checked against its published checksum. |

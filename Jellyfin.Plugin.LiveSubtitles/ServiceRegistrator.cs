@@ -22,6 +22,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(services => services.GetRequiredService<KeptStore>());
         serviceCollection.AddSingleton<Conversions>();
         serviceCollection.AddSingleton<Listener>();
+        serviceCollection.AddSingleton<Wanted>();
         serviceCollection.AddSingleton<WebHook>();
 
         // For apps with a player of their own.

@@ -173,11 +173,29 @@
 
     var offered = null; // where the administrator allows them
     var askedAt = 0;
+    var missing = { of: null, is: false, at: 0 }; // whether what is playing has no subtitles in the person's language
     var heard = null; // the ones being shown
 
     function isLive(now) { return now.type === 'TvChannel' || !!now.source.LiveStreamId; }
 
-    function mayListen(now) { return !!offered && (isLive(now) ? offered.LiveTv : offered.Videos); }
+    function mayListen(now) {
+        if (!offered) return false;
+        if (isLive(now)) return offered.LiveTv;
+        return offered.Videos && (!!heard || (missing.of === showing(now) && missing.is));
+    }
+
+    // Real subtitles are better, so these are only offered when there are none in the language the person wants.
+    function findMissing(now) {
+        if (isLive(now) || !manager()) return;
+        var of = showing(now);
+        if (missing.of === of || Date.now() - missing.at < 1000) return;
+        missing.at = Date.now();
+        var sound = playback.getAudioStreamIndex(now.player);
+        call('GET', 'Missing/' + now.id + '?source=' + encodeURIComponent(now.source.Id || '') + (sound >= 0 ? '&audio=' + sound : '')).then(function (result) {
+            missing.of = of;
+            missing.is = result.Missing;
+        }, function () { missing.at = Date.now() + 9000; });
+    }
 
     function addListenEntry(sheet, chosen, now) {
         if (!mayListen(now)) return;
@@ -484,8 +502,9 @@
             askedAt = Date.now();
             call('GET', 'Listen').then(function (result) { offered = result; }, function () { });
         }
-        if (!button.classList.contains('hide')) return;
         var now = playing();
+        if (now) findMissing(now);
+        if (!button.classList.contains('hide')) return;
         if (now && mayListen(now)) button.classList.remove('hide');
     }, 1000);
 

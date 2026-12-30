@@ -25,7 +25,13 @@ public static class AppTrack
     /// <summary>What it's called for apps that get text. Jellyfin doesn't know it, so only the way in <see cref="AppText"/> fits it.</summary>
     public const string TextCodec = "livevtt";
 
+    /// <summary>The path of the one that is made when an app loads it. There's no such file.</summary>
+    private const string FilePath = "/live-subtitles-from-the-sound.srt";
+
     private const string Title = "Live Subtitles (may be inaccurate)";
+
+    /// <summary>For apps that only take a file, where they aren't live.</summary>
+    private const string MadeTitle = "Subtitles from the sound (may be inaccurate)";
     private const string Codec = "dvbsub";
     private static readonly MethodInfo Clone = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
@@ -41,7 +47,7 @@ public static class AppTrack
     /// <summary>Marks a request of an app that shouldn't get a subtitle file.</summary>
     public static void NoFile(HttpContext context) => context.Items[NoFileKey] = true;
 
-    public static bool Is(MediaStream? stream) => stream is { Type: MediaStreamType.Subtitle, IsExternal: true, Path: Path };
+    public static bool Is(MediaStream? stream) => stream is { Type: MediaStreamType.Subtitle, IsExternal: true, Path: Path or FilePath };
 
     /// <summary>Passes on calls to Jellyfin's media sources, and adds the track to what comes back.</summary>
     public static object? Call(IServiceProvider services, IMediaSourceManager inner, MethodInfo method, object?[] arguments)
@@ -126,26 +132,27 @@ public static class AppTrack
         }
 
         var index = streams.Max(s => s.Index) + 1;
+        var files = context.RequestServices.GetRequiredService<AppFile>();
         var copy = (MediaSourceInfo)Clone.Invoke(source, null)!;
         if (!live && !context.Items.ContainsKey(NoFileKey) && Whole(context, source) is { } file)
         {
             // Everything was heard before, so it's a subtitle file like any other: apps can show it without converting the video.
-            copy.MediaStreams =
-            [
-                .. streams,
-                new MediaStream
-                {
-                    Type = MediaStreamType.Subtitle,
-                    Index = index,
-                    Codec = "srt",
-                    Title = Title,
-                    LocalizedUndefined = Title,
-                    LocalizedExternal = Title,
-                    Path = file,
-                    IsExternal = true,
-                    SupportsExternalStream = true
-                }
-            ];
+            files.Told(context, source.Id, index, Chosen(context, source));
+            copy.MediaStreams = [.. streams, AsFile(files.Loads(context) ? MadeTitle : Title, file, index)];
+            return copy;
+        }
+
+        // An app that only takes a file gets one that is made when it's asked for. A channel can't have that.
+        if (files.Loads(context) && !context.Items.ContainsKey(NoFileKey) && !IsVideo(context.Request.Path))
+        {
+            if (live)
+            {
+                return source;
+            }
+
+            files.Told(context, source.Id, index, Chosen(context, source));
+            var takes = source.RunTimeTicks < TimeSpan.TicksPerMinute * 45 ? "a minute" : "a few minutes";
+            copy.MediaStreams = [.. streams, AsFile($"Make subtitles from the sound (takes {takes})", FilePath, index)];
             return copy;
         }
 
@@ -156,6 +163,11 @@ public static class AppTrack
 
         var (width, height) = Size(video.Width ?? 0, video.Height ?? 0);
         var text = AppText.Wanted(context, index);
+        if (!live && !text)
+        {
+            files.Told(context, source.Id, index, Chosen(context, source));
+        }
+
         copy.MediaStreams =
         [
             // An app that gets them as text counts the subtitles in the playlist, so there they have to be the only ones.
@@ -178,6 +190,21 @@ public static class AppTrack
         return copy;
     }
 
+    private static MediaStream AsFile(string title, string path, int index) => new()
+    {
+        Type = MediaStreamType.Subtitle,
+        Index = index,
+        Codec = "srt",
+        Title = title,
+        LocalizedUndefined = title,
+        LocalizedExternal = title,
+        Path = path,
+        IsExternal = true,
+        SupportsExternalStream = true
+    };
+
+    private static bool IsVideo(PathString path) => path.Value?.Contains("/videos/", StringComparison.OrdinalIgnoreCase) == true;
+
     /// <summary>Whether Jellyfin is asked for the words of a subtitle file.</summary>
     private static bool IsForFile(PathString path)
         => path.Value is { } value && value.Contains("/videos/", StringComparison.OrdinalIgnoreCase) && value.Contains("/subtitles/", StringComparison.OrdinalIgnoreCase);
@@ -192,9 +219,7 @@ public static class AppTrack
         var main = voices.FirstOrDefault(s => s.IsDefault) ?? voices[0];
         if (!IsForFile(context.Request.Path))
         {
-            var chosen = int.TryParse(context.Request.Query["AudioStreamIndex"], CultureInfo.InvariantCulture, out var asked) ? asked
-                : context.Items.TryGetValue(AudioKey, out var noted) ? noted as int? : source.DefaultAudioStreamIndex;
-            if (chosen is { } number && number != main.Index && voices.Any(v => v.Index == number))
+            if (Chosen(context, source) is { } number && number != main.Index && voices.Any(v => v.Index == number))
             {
                 return null;
             }
@@ -202,6 +227,11 @@ public static class AppTrack
 
         return context.RequestServices.GetRequiredService<KeptStore>().Finished(source.Path, Listener.IndexInFile(source, main));
     }
+
+    /// <summary>The sound that the app plays, as far as it said so.</summary>
+    private static int? Chosen(HttpContext context, MediaSourceInfo source)
+        => int.TryParse(context.Request.Query["AudioStreamIndex"], CultureInfo.InvariantCulture, out var asked) ? asked
+            : context.Items.TryGetValue(AudioKey, out var noted) ? noted as int? : source.DefaultAudioStreamIndex;
 
     /// <summary>The size to draw at: the shape of the video, so nothing is cut off or stretched, and no larger than needed for sharp letters.</summary>
     internal static (int Width, int Height) Size(int width, int height)

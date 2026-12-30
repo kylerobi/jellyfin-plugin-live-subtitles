@@ -21,12 +21,14 @@ Jellyfin's web client and the apps built on it draw the subtitles over the video
 | App | How it gets the words | The video |
 | --- | --- | --- |
 | Jellyfin for Android TV (also on Google TV and Fire TV) | As text, a few seconds at a time | Stays as it is |
-| Others, such as those for Apple TV, Roku and Samsung | Drawn into the picture | Converted by the server, which takes more of the graphics card or processor |
+| Neptune, SenPlayer and others that play every video themselves | As a finished subtitle file, made when it's picked | Stays as it is |
+| Most others, such as those for Apple TV, Roku and Samsung | Drawn into the picture | Converted by the server, which takes more of the graphics card or processor |
 
-- Nothing is made in advance: only what someone watches with them on is listened to.
+- Nothing is made in advance: only when someone turns them on.
 - It takes a few seconds longer to start or to go somewhere else in the video.
 - If the words aren't there in time, the video goes on without them for a moment.
-- Every app that can play a video the server converts, and lists the subtitle tracks the server has, should work. Apps that never let the server convert videos can't show them.
+- Every app that can play a video the server converts, and lists the subtitle tracks the server has, should work.
+- **Apps that only take a finished file** list the track as **Make subtitles from the sound**. When someone picks it, the plugin listens to the whole movie or episode as fast as the server can, and sends the lines as they're made. With a fast graphics card that takes about a minute for an episode and a few minutes for a movie. An app may show the first lines right away or only when the file is complete; if nothing shows, pick the track again a little later. It's made once and then kept. Live TV isn't possible in these apps. Another app that works this way is recognized when someone picks the track in it: it can take a second try the first time.
 - People who aren't allowed to have videos converted don't see the track.
 - The words are drawn with the fonts on the server. Jellyfin's Docker image has none for Hindi and Thai, among others.
 
@@ -70,6 +72,7 @@ Under **Dashboard → Live Subtitles**:
 | Turn speech into text on | The graphics card if there is one, or the processor only. |
 | Not available when the server is this busy | 85% by default. NVIDIA and AMD cards tell how busy they are. For Intel cards, only what Jellyfin itself does with the card can be read; other programs show in how fast the card is. |
 | Use the processor when the graphics card is too busy | Off by default. For example while Jellyfin converts a 4K video on the card. |
+| Use the processor and the graphics card together for whole subtitle files | Off by default. For apps that only take a finished file: it's ready sooner, but the processor is busy during that time. |
 | Processor threads | 0 uses half of them, and at most 4. |
 
 People are also told that they aren't available when one more viewer would be too much for the server, or when it can't keep up later on.

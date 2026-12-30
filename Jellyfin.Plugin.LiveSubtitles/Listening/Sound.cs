@@ -21,10 +21,16 @@ public interface ISound
 }
 
 /// <summary>A movie or episode. Only the part that is needed is read.</summary>
-public sealed class FileSound(AudioReader reader, string path, int streamIndex, double length) : ISound
+/// <param name="reader">Reads it.</param>
+/// <param name="path">The file.</param>
+/// <param name="streamIndex">ffmpeg's number of the sound.</param>
+/// <param name="length">How long the video is, in seconds.</param>
+/// <param name="all">All of it is needed, so read a lot at a time, and the next part while this one is listened to.</param>
+public sealed class FileSound(AudioReader reader, string path, int streamIndex, double length, bool all = false) : ISound
 {
-    private const double Part = 6;
+    private readonly double _part = all ? 60 : 6;
     private double _length = length > 0 ? length : double.MaxValue;
+    private (double From, Task<float[]> Samples)? _next;
 
     public string Path => path;
 
@@ -44,15 +50,18 @@ public sealed class FileSound(AudioReader reader, string path, int streamIndex, 
             return null;
         }
 
-        var samples = await reader.SamplesAsync(path, streamIndex, from, Part, cancellationToken).ConfigureAwait(false);
+        var samples = await (_next is { } next && Math.Abs(next.From - from) < 0.001 ? next.Samples : SamplesAsync(from, cancellationToken)).ConfigureAwait(false);
         var end = from + (samples.Length / (double)SpeechEngine.SampleRate);
-        if (samples.Length < (Part - 0.5) * SpeechEngine.SampleRate)
+        if (samples.Length < (_part - 0.5) * SpeechEngine.SampleRate)
         {
             _length = Math.Min(_length, Math.Max(end, from + 0.05)); // the sound ends here
         }
 
+        _next = all && end < _length - 0.05 ? (end, SamplesAsync(end, cancellationToken)) : null;
         return (from, samples, end);
     }
+
+    private Task<float[]> SamplesAsync(double from, CancellationToken cancellationToken) => reader.SamplesAsync(path, streamIndex, from, _part, cancellationToken);
 }
 
 /// <summary>

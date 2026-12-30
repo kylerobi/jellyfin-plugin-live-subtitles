@@ -238,20 +238,8 @@ public sealed class KeptStore : IHostedService
 
     private static string Srt(IReadOnlyList<Line> lines)
     {
-        static string Time(double seconds) => TimeSpan.FromSeconds(Math.Max(0, seconds)).ToString(@"hh\:mm\:ss\,fff", CultureInfo.InvariantCulture);
-        var text = new StringBuilder();
         var number = 0;
-        for (var i = 0; i < lines.Count; i++)
-        {
-            // Never two at the same time.
-            var end = i + 1 < lines.Count ? Math.Min(lines[i].End, lines[i + 1].Start) : lines[i].End;
-            if (end > lines[i].Start + 0.01)
-            {
-                text.Append(CultureInfo.InvariantCulture, $"{++number}\n{Time(lines[i].Start)} --> {Time(end)}\n{lines[i].Text.Replace('<', '‹').Replace('>', '›')}\n\n");
-            }
-        }
-
-        return text.ToString();
+        return SubtitleText.Write(lines, lines.Count, false, ref number);
     }
 
     /// <summary>Finds the complete ones, and removes those of files that are gone.</summary>

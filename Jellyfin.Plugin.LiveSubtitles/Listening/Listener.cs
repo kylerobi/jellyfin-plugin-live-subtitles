@@ -64,6 +64,9 @@ public sealed class Viewer
     /// <summary>Gets a value indicating whether nobody is watching: it only listens to the little that is still missing.</summary>
     public bool Filling { get; init; }
 
+    /// <summary>Gets a value indicating whether an app waits for the whole file, so that doesn't wait for others.</summary>
+    public bool Hurry { get; init; }
+
     /// <summary>Up to where everything from this time on has been listened to, or the time itself when nothing has.</summary>
     public double HeardFrom(double at) => Words.HeardFrom(at);
 
@@ -154,6 +157,7 @@ public sealed class Listener(
 
     private readonly ConcurrentDictionary<Guid, Viewer> _all = new();
     private readonly SemaphoreSlim _one = new(1, 1);
+    private readonly SemaphoreSlim _help = new(1, 1);
     private SpeechEngine? _engine;
     private string? _engineFor;
     private bool _onGpu;
@@ -219,12 +223,13 @@ public sealed class Listener(
     /// <summary>The sound of a movie or episode, and its language.</summary>
     /// <param name="source">Which version of it.</param>
     /// <param name="audioIndex">The chosen sound, by Jellyfin's number.</param>
-    public (ISound Sound, string? Language)? SoundOf(MediaSourceInfo source, int? audioIndex)
+    /// <param name="all">Whether all of it will be listened to.</param>
+    public (ISound Sound, string? Language)? SoundOf(MediaSourceInfo source, int? audioIndex, bool all = false)
     {
         var voices = source.MediaStreams.Where(s => s.Type == MediaStreamType.Audio && !s.IsExternal).ToList();
         var voice = voices.FirstOrDefault(s => s.Index == audioIndex) ?? voices.FirstOrDefault(s => s.Index == source.DefaultAudioStreamIndex) ?? voices.FirstOrDefault();
 
-        return voice is null ? null : (new FileSound(reader, source.Path, IndexInFile(source, voice), (source.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerSecond), voice.Language);
+        return voice is null ? null : (new FileSound(reader, source.Path, IndexInFile(source, voice), (source.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerSecond, all), voice.Language);
     }
 
     /// <summary>Jellyfin's own numbers count external subtitles first; ffmpeg doesn't know those.</summary>
@@ -239,6 +244,23 @@ public sealed class Listener(
         _ = Task.Run(() => RunAsync(listening, sound, Code(language)), CancellationToken.None);
         _all[listening.Id] = listening;
         return listening;
+    }
+
+    /// <summary>Listens to everything in a movie or episode that wasn't heard before, as fast as it goes.</summary>
+    public Viewer MakeWhole(FileSound sound, string? language)
+    {
+        var making = new Viewer { Owner = "nobody", Live = false, Filling = true, Hurry = true, Words = kept.Take(sound.Path, sound.Stream) };
+        if (making.Words.Complete)
+        {
+            kept.Release(making.Words);
+            making.End("ended", null);
+        }
+        else
+        {
+            _ = Task.Run(() => RunAsync(making, sound, Code(language)), CancellationToken.None);
+        }
+
+        return making;
     }
 
     /// <summary>Two-letter code that the speech model knows, or null when the language is unknown.</summary>
@@ -291,7 +313,19 @@ public sealed class Listener(
             var model = await download.WaitAsync(stop.Token).ConfigureAwait(false);
             listening.Message = null;
             await PrepareAsync(model, card, stop.Token).ConfigureAwait(false);
-            await ListenAsync(listening, sound, language, model, stop.Token).ConfigureAwait(false);
+            using var helping = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            var help = listening.Hurry && _onGpu && Plugin.Instance?.Configuration.ProcessorToo == true && sound is FileSound whole
+                ? Task.Run(() => HelpAsync(listening.Words, whole, language, model, helping.Token), CancellationToken.None)
+                : Task.CompletedTask;
+            try
+            {
+                await ListenAsync(listening, sound, language, model, stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                await helping.CancelAsync().ConfigureAwait(false);
+                await help.ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -367,6 +401,64 @@ public sealed class Listener(
         _ = Task.Run(() => RunAsync(filling, sound, language), CancellationToken.None);
     }
 
+    /// <summary>The processor starts at the end of the video and works towards the graphics card, a few minutes at a time.</summary>
+    private async Task HelpAsync(Transcript words, FileSound sound, string? language, string model, CancellationToken cancellationToken)
+    {
+        if (!await _help.WaitAsync(0, CancellationToken.None).ConfigureAwait(false))
+        {
+            return; // it's helping someone else
+        }
+
+        try
+        {
+            if (await BusyAsync(false, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                return;
+            }
+
+            while ((language ??= words.Language) is null)
+            {
+                await Task.Delay(500, cancellationToken).ConfigureAwait(false); // the graphics card finds out first
+            }
+
+            using var engine = Engines.Make(model, false, out _);
+            while (words.LastGap(sound.Edge) is var (from, to) && to < double.MaxValue && to - from > 60)
+            {
+                var start = Math.Max(to - 120, (from + to) / 2);
+                var samples = await reader.SamplesAsync(sound.Path, sound.Stream, start, to - start, cancellationToken).ConfigureAwait(false);
+
+                // Start in the longest pause near there, so no word is cut in two.
+                var speech = engine.FindSpeech(samples[..Math.Min(samples.Length, 15 * SpeechEngine.SampleRate)]);
+                var pause = speech.Zip(speech.Skip(1), (a, b) => (At: (a.End + b.Start) / 2, Length: b.Start - a.End)).OrderByDescending(p => p.Length).FirstOrDefault();
+                start += pause.At;
+                samples = samples[Math.Min(samples.Length, (int)(pause.At * SpeechEngine.SampleRate))..];
+
+                var writer = new SpeechWriter(() => engine, language, false);
+                writer.MoveTo(start);
+                writer.Add(start, samples);
+                var heard = words.Begin(start);
+                while (await writer.NextAsync(true, cancellationToken).ConfigureAwait(false) is { } made)
+                {
+                    words.Add(heard, writer.Start, made.Lines);
+                }
+
+                words.Add(heard, to, []);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Everything is there.
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The processor couldn't help the graphics card"); // which does all of it then
+        }
+        finally
+        {
+            _help.Release();
+        }
+    }
+
     private async Task ListenAsync(Viewer listening, ISound sound, string? language, string model, CancellationToken cancellationToken)
     {
         var words = listening.Words;
@@ -411,7 +503,7 @@ public sealed class Listener(
                 }
 
                 listening.Tell(words.After(0), true);
-                if (Count > 1)
+                if (Count > 1 && !listening.Hurry)
                 {
                     await Task.Delay(2000, cancellationToken).ConfigureAwait(false); // people who are watching go first
                     continue;
@@ -474,7 +566,7 @@ public sealed class Listener(
                     listening.Running(); // the sound is already over
                 }
 
-                await Task.Delay(500, cancellationToken).ConfigureAwait(false); // the person may still go back
+                await Task.Delay(listening.Filling ? 0 : 500, cancellationToken).ConfigureAwait(false); // the person may still go back
                 continue;
             }
             else if (sound.Ended)
@@ -590,7 +682,7 @@ public sealed class Listener(
                 highest = Math.Max(highest * 0.95, made.Seconds);
                 var load = made.Seconds / Math.Max(1, made.Length);
                 listening.Load = measured == 1 ? load : (listening.Load * 0.8) + (load * 0.2);
-                if (listening.Drawn ? measured == 6 && Load > MostLoadDrawn : measured == 2 && (listening.Filling ? listening.Load : Load) > MostLoad)
+                if (listening.Hurry ? measured == 6 && listening.Load > MostLoadDrawn : listening.Drawn ? measured == 6 && Load > MostLoadDrawn : measured == 2 && (listening.Filling ? listening.Load : Load) > MostLoad)
                 {
                     if (await SwitchAsync().ConfigureAwait(false))
                     {

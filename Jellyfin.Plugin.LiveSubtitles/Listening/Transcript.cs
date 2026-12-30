@@ -66,6 +66,10 @@ public sealed class Transcript
                 && !_lines.Any(o => Math.Abs(o.Start - l.Start) < 0.3 || (o.Text == l.Text && o.Start < l.End && l.Start < o.End))).ToList());
             _changed |= _lines.Count > before || to > part.To;
             part.To = Math.Max(part.To, to);
+            if (!_parts.Contains(part))
+            {
+                _parts.Add(part); // it was still empty when another one began
+            }
         }
     }
 
@@ -96,6 +100,23 @@ public sealed class Transcript
         }
 
         return at;
+    }
+
+    /// <summary>The last stretch before this time that nobody listened to.</summary>
+    public (double From, double To) LastGap(double end)
+    {
+        var parts = Everything().Parts;
+        for (var i = parts.Count - 1; i >= 0; i--)
+        {
+            if (parts[i].To < end - 0.5)
+            {
+                return (parts[i].To, end);
+            }
+
+            end = Math.Min(end, parts[i].From);
+        }
+
+        return (0, end);
     }
 
     /// <summary>The same, but without an end when everything up to the end was listened to.</summary>

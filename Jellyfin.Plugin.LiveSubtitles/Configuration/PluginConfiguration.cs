@@ -28,6 +28,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the processor does it when the graphics card is too busy.</summary>
     public bool ProcessorWhenBusy { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether the processor helps the graphics card when a whole subtitle file is made.</summary>
+    public bool ProcessorToo { get; set; }
+
     /// <summary>Gets or sets how many processor threads to use. 0 means half of them, at most 4.</summary>
     public int Threads { get; set; }
 }

@@ -26,6 +26,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
 
         // For apps with a player of their own.
         serviceCollection.AddSingleton<AppText>();
+        serviceCollection.AddSingleton<AppFile>();
         serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<AppProfile>());
         serviceCollection.AddSingleton<Pictures>();
         Wrapped<IMediaSourceManager>.Register(serviceCollection, AppTrack.Call);

@@ -22,7 +22,7 @@ public class WebHookStartupFilter(WebHook hook) : IStartupFilter
 /// <summary>
 /// Adds the plugin's script to the web client's page as Jellyfin serves it, so nothing in the web client's files is changed.
 /// </summary>
-public class WebHook(IServerConfigurationManager serverConfig, AppText text, ILogger<WebHook> logger)
+public class WebHook(IServerConfigurationManager serverConfig, AppText text, AppFile file, ILogger<WebHook> logger)
 {
     private const string Marker = "data-live-subtitles";
     private static readonly string Version = typeof(WebHook).Assembly.GetName().Version?.ToString() ?? "1";
@@ -39,7 +39,7 @@ public class WebHook(IServerConfigurationManager serverConfig, AppText text, ILo
     public async Task InvokeAsync(HttpContext context, Func<Task> next)
     {
         var path = context.Request.Path.Value ?? string.Empty;
-        if (await text.InvokeAsync(context, next).ConfigureAwait(false))
+        if (await file.InvokeAsync(context).ConfigureAwait(false) || await text.InvokeAsync(context, next).ConfigureAwait(false))
         {
             return;
         }

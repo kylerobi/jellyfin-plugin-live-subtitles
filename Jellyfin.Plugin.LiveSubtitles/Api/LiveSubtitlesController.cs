@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Jellyfin.Plugin.LiveSubtitles.Apps;
 using Jellyfin.Plugin.LiveSubtitles.Listening;
 using Jellyfin.Plugin.LiveSubtitles.Services;
 using MediaBrowser.Controller.Entities;
@@ -12,7 +13,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Api;
 [ApiController]
 [Authorize]
 [Route("LiveSubtitles")]
-public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library) : ControllerBase
+public class LiveSubtitlesController(Listener listener, ModelStore models, Translator translator, ILibraryManager library, AppText text, KeptStore kept, IMediaSourceManager sources, Wanted wanted, Synced synced) : ControllerBase
 {
     private const string Admin = "RequiresElevation";
 
@@ -20,7 +21,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
     public sealed record ListenBody(Guid? ItemId, string? SourceId, int? AudioIndex, string? PlaySession, [Range(0, 1e6)] double At);
 
     /// <summary>Gets the signed-in user, or null for an API key.</summary>
-    private Guid? UserId => Guid.TryParse(User.FindFirst("Jellyfin-UserId")?.Value, out var id) && id != Guid.Empty ? id : null;
+    private Guid? UserId => Wanted.UserOf(User);
 
     private string? Device => User.FindFirst("Jellyfin-DeviceId")?.Value;
 
@@ -50,6 +51,21 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
         return Ok(new { LiveTv = settings?.LiveTv == true && SpeechEngine.Supported, Videos = settings?.Videos == true && SpeechEngine.Supported });
     }
 
+    /// <summary>Whether a movie or episode has no subtitles in the language that this person wants. Only then the player offers these.</summary>
+    [HttpGet("Missing/{id}")]
+    public ActionResult Missing([FromRoute] Guid id, [FromQuery] string? source, [FromQuery] int? audio)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (UserId is not { } user || id == Guid.Empty || library.GetItemById<BaseItem>(id, user) is not Video video)
+        {
+            return NotFound();
+        }
+
+        var all = sources.GetStaticMediaSources(video, false);
+        var version = all.FirstOrDefault(s => string.Equals(s.Id, source, StringComparison.OrdinalIgnoreCase)) ?? all.FirstOrDefault();
+        return version is null ? NotFound() : Ok(wanted.For(user, version, audio) is var choice ? new { Missing = choice.Offer, choice.Into } : null);
+    }
+
     /// <summary>Starts making subtitles from the sound of what this player shows.</summary>
     [HttpPost("Listen")]
     public ActionResult Start([FromBody] ListenBody body)
@@ -66,7 +82,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
             return NotFound();
         }
 
-        return listener.Start(Owner, Device, body.PlaySession, video, body.SourceId, body.AudioIndex, body.At) is { } started
+        return listener.Start(Owner, Device, body.PlaySession, video, body.SourceId, body.AudioIndex, body.At, wanted.Language(user)) is { } started
             ? Ok(Show(started, 0))
             : NotFound();
     }
@@ -92,6 +108,37 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
         return NoContent();
     }
 
+    /// <summary>The pieces of text for an app that takes them so. See <see cref="AppText"/>.</summary>
+    [HttpGet("Text/{source}/{track:int}/subtitles.m3u8")]
+    public async Task<ActionResult> List([FromRoute] string source, [FromRoute] int track)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return UserId is { } user && await text.ListAsync(Device, user, source, track, User.FindFirst("Jellyfin-Token")?.Value ?? string.Empty, HttpContext.RequestAborted).ConfigureAwait(false) is { } list
+            ? Content(list, "application/vnd.apple.mpegurl")
+            : NotFound();
+    }
+
+    [HttpGet("Text/{source}/{track:int}/live-{number:int}.vtt")]
+    public async Task Piece([FromRoute] string source, [FromRoute] int track, [FromRoute] int number)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (UserId is not { } user || !text.Has(Device, source, track))
+        {
+            Response.StatusCode = 404;
+            return;
+        }
+
+        Response.ContentType = "text/vtt; charset=utf-8";
+        try
+        {
+            await text.WriteAsync(Device, user, source, track, number, Response.Body, HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            // The app went somewhere else in the video.
+        }
+    }
+
     /// <summary>What the settings page shows.</summary>
     [Authorize(Policy = Admin)]
     [HttpGet("Admin/Status")]
@@ -99,11 +146,15 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
     {
         Response.Headers.CacheControl = "no-store";
         var model = ModelStore.Chosen;
+        var (count, bytes) = kept.Size();
         return Ok(new
         {
             SpeechEngine.Supported,
             Model = new { model.Id, model.Megabytes, Ready = ModelStore.Find(model) is not null, Shared = ModelStore.IsShared(model), models.Progress, models.Error },
+            Translation = new { Translator.Supported, Translator.On, Translator.Megabytes, Translator.Ready, translator.Progress, translator.Error, Translator.Crashed },
             Gpu = new { GpuChoice.Problem, None = SpeechEngine.NoGpu, Found = SpeechEngine.GpuFound },
+            Kept = new { Count = count, Bytes = bytes },
+            Synced = synced.Count,
             listener.Count,
             Load = Math.Round(listener.Load * 100)
         });
@@ -119,6 +170,25 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
             models.Start(ModelStore.Chosen);
         }
 
+        return NoContent();
+    }
+
+    /// <summary>Downloads the translation model now. Also lets it be tried again after a crash.</summary>
+    [Authorize(Policy = Admin)]
+    [HttpPost("Admin/Translation")]
+    public ActionResult DownloadTranslation()
+    {
+        Translator.Reset();
+        translator.Start();
+        return NoContent();
+    }
+
+    /// <summary>Deletes everything that was kept.</summary>
+    [Authorize(Policy = Admin)]
+    [HttpPost("Admin/Kept/Clear")]
+    public ActionResult Clear()
+    {
+        kept.Clear();
         return NoContent();
     }
 

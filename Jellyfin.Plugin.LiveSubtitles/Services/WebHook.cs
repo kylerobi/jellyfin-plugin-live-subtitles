@@ -1,4 +1,5 @@
 using System.Text;
+using Jellyfin.Plugin.LiveSubtitles.Apps;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
 using Microsoft.AspNetCore.Builder;
@@ -21,7 +22,7 @@ public class WebHookStartupFilter(WebHook hook) : IStartupFilter
 /// <summary>
 /// Adds the plugin's script to the web client's page as Jellyfin serves it, so nothing in the web client's files is changed.
 /// </summary>
-public class WebHook(IServerConfigurationManager serverConfig, ILogger<WebHook> logger)
+public class WebHook(IServerConfigurationManager serverConfig, AppText text, AppFile file, ILogger<WebHook> logger)
 {
     private const string Marker = "data-live-subtitles";
     private static readonly string Version = typeof(WebHook).Assembly.GetName().Version?.ToString() ?? "1";
@@ -38,6 +39,11 @@ public class WebHook(IServerConfigurationManager serverConfig, ILogger<WebHook> 
     public async Task InvokeAsync(HttpContext context, Func<Task> next)
     {
         var path = context.Request.Path.Value ?? string.Empty;
+        if (await file.InvokeAsync(context).ConfigureAwait(false) || await text.InvokeAsync(context, next).ConfigureAwait(false))
+        {
+            return;
+        }
+
         if (!(HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
             || !(path.EndsWith("/web/", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/web/index.html", StringComparison.OrdinalIgnoreCase)))
         {

@@ -148,6 +148,12 @@
         return entry;
     }
 
+    // The line for the track that apps with a player of their own get. Some TV apps have that, and show this page too.
+    function drawnTrack(sheet, now) {
+        var track = (now.source.MediaStreams || []).find(function (s) { return s.Type === 'Subtitle' && s.IsExternal && /^Live Subtitles( in [^(]+)? \(/.test(s.Title || ''); });
+        return track ? sheet.querySelector('.actionSheetMenuItem[data-id="' + track.Index + '"]') : null;
+    }
+
     function extendSubtitleMenu(sheet) {
         if (sheet.dataset.livesubs || Date.now() - subtitleMenu > 5000) return;
         var now = playing();
@@ -157,6 +163,9 @@
         var chosen = sheet.querySelector('.actionSheetMenuItem[data-id="' + number + '"]');
         if (!chosen) return; // some other menu
         sheet.dataset.livesubs = '1';
+        var track = drawnTrack(sheet, now);
+        if (track === chosen) return; // on already, drawn into the picture by the server
+        if (track && mayListen(now)) track.remove(); // this page can do it without converting the video
         addListenEntry(sheet, chosen, now);
     }
 
@@ -164,11 +173,30 @@
 
     var offered = null; // where the administrator allows them
     var askedAt = 0;
+    var missing = { of: null, is: false, at: 0 }; // whether what is playing has no subtitles in the person's language
     var heard = null; // the ones being shown
 
     function isLive(now) { return now.type === 'TvChannel' || !!now.source.LiveStreamId; }
 
-    function mayListen(now) { return !!offered && (isLive(now) ? offered.LiveTv : offered.Videos); }
+    function mayListen(now) {
+        if (!offered) return false;
+        if (isLive(now)) return offered.LiveTv;
+        return offered.Videos && (!!heard || (missing.of === showing(now) && missing.is));
+    }
+
+    // Real subtitles are better, so these are only offered when there are none in the language the person wants.
+    function findMissing(now) {
+        if (isLive(now) || !manager()) return;
+        var of = showing(now);
+        if (missing.of === of || Date.now() - missing.at < 1000) return;
+        missing.at = Date.now();
+        var sound = playback.getAudioStreamIndex(now.player);
+        call('GET', 'Missing/' + now.id + '?source=' + encodeURIComponent(now.source.Id || '') + (sound >= 0 ? '&audio=' + sound : '')).then(function (result) {
+            missing.of = of;
+            missing.is = result.Missing;
+            missing.into = result.Into;
+        }, function () { missing.at = Date.now() + 9000; });
+    }
 
     function addListenEntry(sheet, chosen, now) {
         if (!mayListen(now)) return;
@@ -180,7 +208,7 @@
         var entry = menuEntry(chosen, 'Live Subtitles', on ? 'check' : 'hearing', function () {
             if (heard) return;
             if (isLive(now)) startHeard();
-            else warn(startHeard);
+            else warn(startHeard, missing.of === showing(now) ? missing.into : null);
         });
         if (!entry) return;
         entry.classList.add('lsub-listen');
@@ -192,7 +220,7 @@
         keepOnScreen(sheet);
     }
 
-    function warn(go) {
+    function warn(go, into) {
         addStyle();
         var before = document.activeElement;
         var back = el('div', 'lsub-back');
@@ -206,7 +234,7 @@
         var text = el('div', 'lsub-panel');
         text.id = 'lsub-warning';
         text.append(
-            el('p', '', 'These subtitles can be less accurate than normal ones, and making them can slow down your stream.'),
+            el('p', '', 'These subtitles can be less accurate than normal ones, and making them can slow down your stream.' + (into ? ' They\'re translated to ' + into + ' by the server, which adds more mistakes.' : '')),
             el('p', '', 'If this video has other subtitles, it\'s recommended to use those instead.'));
         var buttons = el('div', 'lsub-buttons');
         var no = el('button', 'raised emby-button', 'Cancel');
@@ -392,6 +420,9 @@
         }
         if (result.State === 'starting') {
             if (mine.box) mine.box.say(result.Message || 'Getting the subtitles ready…', true);
+        } else if (result.Message) {
+            if (!mine.box) mine.box = note(); // the translation model is needed after all
+            mine.box.say(result.Message, true);
         } else if (mine.box && (mine.settled || !live)) {
             mine.box.shut();
             mine.box = null;
@@ -475,8 +506,9 @@
             askedAt = Date.now();
             call('GET', 'Listen').then(function (result) { offered = result; }, function () { });
         }
-        if (!button.classList.contains('hide')) return;
         var now = playing();
+        if (now) findMissing(now);
+        if (!button.classList.contains('hide')) return;
         if (now && mayListen(now)) button.classList.remove('hide');
     }, 1000);
 

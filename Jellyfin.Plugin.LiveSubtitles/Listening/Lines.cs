@@ -123,8 +123,14 @@ public static partial class Lines
         return lines;
     }
 
-    private static bool EndsSentence(string word)
-        => word.TrimEnd('"', '\'', '”', '’', ')', '」') is [.., '.' or '?' or '!' or '。' or '？' or '！' or '؟'] && word is not ("Mr." or "Mrs." or "Ms." or "Dr." or "St.");
+    /// <summary>Whether lines are in a language that has spaces between words.</summary>
+    internal static bool Spaced(IEnumerable<Line> lines) => !lines.Any(l => l.Text.Any(WithoutSpaces));
+
+    internal static bool EndsSentence(string word)
+        => word.TrimEnd('"', '\'', '”', '’', ')', '」') is [.., '.' or '?' or '!' or '。' or '？' or '！' or '؟'] && !Titles().IsMatch(word);
+
+    [GeneratedRegex(@"(^|\s)(Mr|Mrs|Ms|Dr|St)\.$")]
+    private static partial Regex Titles();
 
     private static string Join(IReadOnlyList<SpokenWord> words)
     {

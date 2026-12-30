@@ -104,18 +104,45 @@ public sealed class ModelStore(IHttpClientFactory http, IHostApplicationLifetime
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var partial = path + ".part";
         var origin = Environment.GetEnvironmentVariable("LIVESUBTITLES_TEST_MODELS") ?? "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
         try
         {
             logger.LogInformation("Downloading the {Model} speech model ({Size} MB)", model.Id, model.Megabytes);
             using var client = http.CreateClient(NamedClient.Default);
-            client.Timeout = Timeout.InfiniteTimeSpan;
-            using var response = await client.GetAsync($"{origin}/ggml-{model.Id}.bin", HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? (model.Megabytes * 1_000_000L);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+            await DownloadAsync(client, $"{origin}/ggml-{model.Id}.bin", path, model.Megabytes * 1_000_000L, hash, model.Sha1, p => Progress = p, cancellationToken).ConfigureAwait(false);
+            return path;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            Error = "The speech model couldn't be downloaded from huggingface.co.";
+            logger.LogError(ex, "Couldn't download the {Model} speech model", model.Id);
+            throw new IOException(Error, ex);
+        }
+        finally
+        {
+            Progress = null;
+        }
+    }
 
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+    /// <summary>Downloads a model next to where it belongs, and only puts it there when it's whole.</summary>
+    /// <param name="client">What to download with.</param>
+    /// <param name="address">Where it is.</param>
+    /// <param name="path">Where it belongs.</param>
+    /// <param name="expected">About how many bytes it has, in case the server doesn't say.</param>
+    /// <param name="hash">The kind of checksum.</param>
+    /// <param name="checksum">What the checksum has to be.</param>
+    /// <param name="progress">Told how far it is, from 0 to 1.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    internal static async Task DownloadAsync(HttpClient client, string address, string path, long expected, IncrementalHash hash, string checksum, Action<double> progress, CancellationToken cancellationToken)
+    {
+        var partial = path + ".part";
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        try
+        {
+            using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? expected;
             var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             await using (source.ConfigureAwait(false))
             {
@@ -135,32 +162,25 @@ public sealed class ModelStore(IHttpClientFactory http, IHostApplicationLifetime
                             break;
                         }
 
-                        sha.AppendData(buffer, 0, read);
+                        hash.AppendData(buffer, 0, read);
                         await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                         done += read;
-                        Progress = Math.Min(1, (double)done / total);
+                        progress(Math.Min(1, (double)done / total));
                     }
                 }
             }
 
-            if (!string.Equals(Convert.ToHexString(sha.GetHashAndReset()), model.Sha1, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()), checksum, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException("The downloaded speech model is damaged.");
+                throw new InvalidDataException("The downloaded model is damaged.");
             }
 
             File.Move(partial, path, true);
-            return path;
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        catch
         {
             File.Delete(partial);
-            Error = "The speech model couldn't be downloaded from huggingface.co.";
-            logger.LogError(ex, "Couldn't download the {Model} speech model", model.Id);
-            throw new IOException(Error, ex);
-        }
-        finally
-        {
-            Progress = null;
+            throw;
         }
     }
 }

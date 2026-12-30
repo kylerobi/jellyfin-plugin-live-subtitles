@@ -8,57 +8,268 @@
 <div id="LiveSubtitlesPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <div data-role="content">
         <div class="content-primary">
+            <!-- Asks for the Tabs and Menus plugin when it isn't there. Same block in every plugin of the catalog; its source is
+                 docs/needs-tabs-and-menus.html in jellyfin-plugin-tabs-and-menus. Paste it at the top of the settings page, inside
+                 its content-primary element, and set data-plugin to the plugin's name. -->
+            <div class="needsTabsAndMenus" data-plugin="Live Subtitles" role="status" hidden style="border:1px solid #096b48;border-radius:.6em;padding:1em 1.2em;margin:0 0 1.5em;background:rgba(9,107,72,.18);"></div>
+            <script>
+            (function () {
+                var id = 'fbacd0b6fd464a05b0a42045d6a135b0';
+                var first = [2, 0, 0, 293]; // before this it was called Custom Tabs
+                var plain = function (guid) { return String(guid || '').replace(/-/g, '').toLowerCase(); };
+                var isNew = function (version) {
+                    var parts = String(version || '').split('.').map(Number);
+                    for (var i = 0; i < 4; i++) {
+                        if ((parts[i] || 0) !== first[i]) { return (parts[i] || 0) > first[i]; }
+                    }
+                    return true;
+                };
+                var get = function (path) { return ApiClient.getJSON(ApiClient.getUrl(path)); };
+                var post = function (path, query) { return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl(path, query) }); };
+
+                document.querySelectorAll('.needsTabsAndMenus:not([data-ready])').forEach(function (box) {
+                    box.setAttribute('data-ready', '');
+                    var plugin = box.getAttribute('data-plugin');
+                    var show = function (text, label, action) {
+                        box.replaceChildren();
+                        var line = document.createElement('div');
+                        line.textContent = text;
+                        box.appendChild(line);
+                        if (label) {
+                            var button = document.createElement('button');
+                            button.type = 'button';
+                            button.className = 'raised button-submit emby-button';
+                            button.style.marginTop = '.8em';
+                            button.textContent = label;
+                            button.addEventListener('click', function () {
+                                button.disabled = true;
+                                button.textContent = 'One moment...';
+                                action().catch(function (error) {
+                                    console.error('Tabs and Menus could not be installed', error);
+                                    show('That didn\'t work. You can install Tabs and Menus from the catalog on the Dashboard\'s Plugins page instead.', 'Try again', action);
+                                });
+                            });
+                            box.appendChild(button);
+                        }
+                        box.hidden = false;
+                    };
+                    var restart = function () { show('Restart Jellyfin to finish the change to Tabs and Menus.'); };
+                    var install = function () {
+                        return get('Packages').then(function (packages) {
+                            var found = null;
+                            (packages || []).forEach(function (item) {
+                                if (plain(item.guid || item.Guid || item.id || item.Id) !== id) { return; }
+                                (item.versions || item.Versions || []).forEach(function (v) {
+                                    if (!found && isNew(v.version || v.Version)) {
+                                        found = { name: item.name || item.Name, version: v.version || v.Version, repository: v.repositoryUrl || v.RepositoryUrl };
+                                    }
+                                });
+                            });
+                            if (!found) {
+                                show('Tabs and Menus isn\'t in your plugin catalogs. Add this repository on the Dashboard\'s Plugins page, then try again: '
+                                    + 'https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest.json', 'Try again', install);
+                                return null;
+                            }
+                            var query = { assemblyGuid: id, version: found.version };
+                            if (found.repository) { query.repositoryUrl = found.repository; }
+                            return post('Packages/Installed/' + encodeURIComponent(found.name), query).then(restart);
+                        });
+                    };
+
+                    // Tabs and Menus is for Jellyfin 12 and newer.
+                    get('System/Info/Public').then(function (server) {
+                        return parseInt(server.Version, 10) < 12 ? null : get('Plugins');
+                    }).then(function (plugins) {
+                        if (!plugins) { return; }
+                        var mine = plugins.filter(function (p) { return plain(p.Id) === id && p.Status !== 'Deleted'; });
+                        var current = mine.filter(function (p) { return isNew(p.Version); });
+                        var has = function (status) { return current.filter(function (p) { return p.Status === status; })[0]; };
+                        if (has('Active')) { return; }
+                        if (has('Restart')) { restart(); return; }
+                        var off = has('Disabled');
+                        if (off) {
+                            show(plugin + ' is meant to run together with Tabs and Menus, which is turned off.', 'Turn on Tabs and Menus', function () {
+                                return post('Plugins/' + off.Id + '/' + off.Version + '/Enable').then(restart);
+                            });
+                        } else if (mine.length) {
+                            show('Custom Tabs is now called Tabs and Menus, and ' + plugin + ' is meant to run together with it. Your tabs, images and settings are kept.',
+                                'Replace Custom Tabs with Tabs and Menus', install);
+                        } else {
+                            show(plugin + ' is meant to run together with Tabs and Menus, which edits Jellyfin\'s tabs and menus and keeps the pages of these plugins together in the Dashboard\'s menu. '
+                                + plugin + ' keeps working until you install it.', 'Install Tabs and Menus', install);
+                        }
+                    }).catch(function (error) { console.warn('Could not check for Tabs and Menus', error); });
+                });
+            })();
+            </script>
             <style>
+                #LiveSubtitlesPage { --lsub-green: #096b48; --lsub-line: #0c8a5d; }
+                #LiveSubtitlesPage .lsub-tabs { display: flex; gap: .2em; margin: 0 0 1.4em; border-bottom: 1px solid rgba(128,128,128,.3); overflow-x: auto; scrollbar-width: none; }
+                #LiveSubtitlesPage .lsub-tabs button { flex: none; margin: 0 0 -1px; padding: .75em .95em; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; box-shadow: none; color: inherit; font: inherit; opacity: .75; cursor: pointer; }
+                #LiveSubtitlesPage .lsub-tabs button:hover, #LiveSubtitlesPage .lsub-tabs button:focus-visible { opacity: 1; background: rgba(128,128,128,.12); }
+                #LiveSubtitlesPage .lsub-tabs button[aria-selected="true"] { opacity: 1; border-bottom-color: var(--lsub-line); font-weight: 600; }
                 #LiveSubtitlesPage button.emby-button { border-radius: 2rem; }
-                #LiveSubtitlesPage .lsub-main { background: #096b48; color: #fff; }
-                #LiveSubtitlesPage .lsub-card { display: flex; flex-wrap: wrap; align-items: center; gap: .4em 1em; margin-bottom: 1.5em; padding: 1em 1.2em; border-radius: 1.2rem; background: rgba(255,255,255,.05); box-shadow: inset 0 1px #fff2; }
-                #LiveSubtitlesPage .lsub-card > div { flex: 1 1 16em; min-width: 0; }
-                #LiveSubtitlesPage .lsub-card button { margin: 0; }
+                #LiveSubtitlesPage .lsub-main { background: var(--lsub-green); color: #fff; }
+                #LiveSubtitlesPage .lsub-card { margin: 0 0 1.2em; padding: 1.2em 1.4em 1.3em; background: rgba(128,128,128,.09); border: 1px solid rgba(128,128,128,.18); border-radius: 1.2rem; }
+                #LiveSubtitlesPage .lsub-card h2 { margin: 0 0 .75em; font-size: 1.15em; font-weight: 600; }
+                #LiveSubtitlesPage .lsub-card h2:has(+ .lsub-lead) { margin-bottom: .25em; }
+                #LiveSubtitlesPage .lsub-lead { margin: 0 0 1.1em; color: color-mix(in srgb, currentColor 75%, transparent); font-size: .93em; line-height: 1.5; }
+                #LiveSubtitlesPage .lsub-card .fieldDescription { padding: 0; margin: .3em 0 0; font-size: .88em; line-height: 1.45; color: color-mix(in srgb, currentColor 75%, transparent); }
+                #LiveSubtitlesPage .lsub-card .inputContainer, #LiveSubtitlesPage .lsub-card .selectContainer { margin: 0 0 1.1em; }
+                #LiveSubtitlesPage .lsub-card .inputContainer { max-width: 22em; }
+                #LiveSubtitlesPage .lsub-card .checkboxContainer { margin: 0; }
+                #LiveSubtitlesPage .lsub-opt { margin: 0 0 1em; }
+                #LiveSubtitlesPage .lsub-opt .fieldDescription, #LiveSubtitlesPage .lsub-opt .lsub-state { margin-left: 2.75em; }
+                #LiveSubtitlesPage .lsub-state { display: flex; flex-wrap: wrap; align-items: center; gap: .5em 1em; margin-top: .6em; font-size: .93em; line-height: 1.45; }
+                #LiveSubtitlesPage .lsub-state button { margin: 0; }
+                #LiveSubtitlesPage .lsub-card > :last-child { margin-bottom: 0; }
+                #LiveSubtitlesPage .lsub-attention { margin: 0 0 1.2em; padding: .9em 1.2em; border: 1px solid #b58900; border-radius: 1.2rem; background: rgba(181,137,0,.12); }
+                #LiveSubtitlesPage .lsub-attention ul { margin: .4em 0 0; padding-left: 1.2em; line-height: 1.7; }
+                #LiveSubtitlesPage .lsub-attention button { display: inline; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+                /* Jellyfin hides overflow here, which would stop the save bar from sticking. */
+                #LiveSubtitlesPage > [data-role=content] { overflow: visible; }
+                #LiveSubtitlesPage #SaveRow { position: sticky; bottom: 0; z-index: 900; display: flex; align-items: center; gap: 1em; padding: .8em 0; background: #101010; border-top: 1px solid rgba(128,128,128,.25); }
+                #LiveSubtitlesPage #SaveRow button { margin: 0; min-width: 9em; justify-content: center; }
+                #LiveSubtitlesPage #Dirty { color: #e0b040; font-size: .92em; }
+                #LiveSubtitlesPage .lsub-more { display: none; }
+                #LiveSubtitlesPage .lsub-info { position: relative; display: inline-flex; align-items: center; vertical-align: middle; margin-left: .35em; cursor: help; opacity: .7; font-size: 1rem; line-height: 1; font-weight: normal; }
+                #LiveSubtitlesPage .lsub-info:hover, #LiveSubtitlesPage .lsub-info:focus-within, #LiveSubtitlesPage .lsub-info.open { opacity: 1; }
+                #LiveSubtitlesPage .lsub-info:focus-visible { outline: 2px solid var(--lsub-line); outline-offset: 2px; border-radius: 50%; }
+                #LiveSubtitlesPage .lsub-info > .material-icons { font-size: 1.15em; }
+                /* Jellyfin gives every checkbox row its own layer, so the next row would draw over an open popup. */
+                #LiveSubtitlesPage .checkboxContainer:has(.lsub-info:hover, .lsub-info:focus-within, .lsub-info.open) { z-index: 1001; }
+                #LiveSubtitlesPage .lsub-popup { display: none; position: absolute; left: -.5em; top: calc(100% + 6px); z-index: 1000; width: max-content; max-width: min(30em, 85vw); box-sizing: border-box; padding: .7em .9em; background: #202020; color: #eee; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.5); font-size: .85rem; line-height: 1.45; text-align: left; white-space: normal; cursor: auto; }
+                #LiveSubtitlesPage .lsub-info:hover > .lsub-popup, #LiveSubtitlesPage .lsub-info:focus-within > .lsub-popup, #LiveSubtitlesPage .lsub-info.open > .lsub-popup { display: block; }
                 #LiveSubtitlesPage [hidden] { display: none !important; }
+                @media (max-width: 700px) { #LiveSubtitlesPage .lsub-card { padding: 1em; } }
             </style>
-            <p class="fieldDescription" style="margin-top:0">For when there are no subtitles: the plugin listens along and writes what is said, while someone watches. They have more mistakes than normal subtitles. People pick <b>Live Subtitles</b> in the video player's subtitle menu, in Jellyfin's web client and apps built on it.</p>
-            <p id="Unsupported" hidden>Jellyfin doesn't run on Linux (x64 or arm64) here, so the plugin can't listen to audio.</p>
-            <div class="lsub-card" role="status"><div><div id="ModelState"></div><div id="GpuState"></div><div id="Now"></div></div>
-                <button is="emby-button" type="button" id="Download" class="raised emby-button" hidden>Download now</button>
-                <button is="emby-button" type="button" id="RetryGpu" class="raised emby-button" hidden>Try the graphics card again</button>
+
+            <p class="fieldDescription" style="margin-top:0">Makes subtitles from the sound while someone watches, for when there are none. They have more mistakes than normal subtitles. People pick <b>Live Subtitles</b> in the video player's subtitle menu.</p>
+
+            <div class="lsub-attention" id="Attention" role="status" hidden>
+                <strong>Needs your attention</strong>
+                <ul id="AttentionList"></ul>
             </div>
-            <form id="LiveSubtitlesForm">
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="LiveTv" type="checkbox"><span>Offer them for Live TV</span></label>
-                    <div class="fieldDescription checkboxFieldDescription">The channel then plays about 12 seconds behind the broadcast, so the subtitles are there in time.</div>
+            <p class="lsub-lead" id="Now" role="status" hidden></p>
+
+            <div class="lsub-tabs" id="Tabs" role="tablist">
+                <button type="button" role="tab" id="TabGeneral" aria-controls="PanelGeneral" aria-selected="true">General</button>
+                <button type="button" role="tab" id="TabSpeech" aria-controls="PanelSpeech" aria-selected="false" tabindex="-1">Speech and translation</button>
+                <button type="button" role="tab" id="TabServer" aria-controls="PanelServer" aria-selected="false" tabindex="-1">Performance</button>
+            </div>
+
+            <form id="LiveSubtitlesForm" novalidate>
+                <div id="PanelGeneral" role="tabpanel" aria-labelledby="TabGeneral">
+                    <section class="lsub-card" id="OfferCard">
+                        <h2>When a movie or show already has subtitles</h2>
+                        <div class="selectContainer">
+                            <label class="selectLabel" for="Offer">Show Live Subtitles</label>
+                            <select is="emby-select" id="Offer" class="emby-select-withcolor emby-select">
+                                <option value="missing">Only if there are no subtitles in the person's language</option>
+                                <option value="synced">Only if there are no synced subtitles in the person's language</option>
+                                <option value="always">Always, next to the other subtitles</option>
+                            </select>
+                            <div class="fieldDescription" id="OfferText"></div>
+                            <div class="lsub-more">The language is the preferred subtitle language in each person's Jellyfin settings. If they have none, it's this server's own metadata language, or the spoken one when translating is off.<br><br>Forced subtitles, ones for signs and songs, and ones without a language don't count.<br><br><b>Synced</b> means that the plugin Subtitle Fixer has checked them and they're on time, or that it moved them to the right time. Ones it hasn't checked or couldn't match don't count, and neither do ones inside the video, unless Subtitle Fixer checks those too.</div>
+                        </div>
+                    </section>
+                    <section class="lsub-card">
+                        <h2>Where people can use them</h2>
+                        <div class="lsub-opt" id="LiveTvRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="LiveTv" type="checkbox"><span>Live TV</span></label>
+                            <div class="fieldDescription">The channel then plays about 12 seconds behind the broadcast, so the subtitles are there in time.</div>
+                        </div>
+                        <div class="lsub-opt" id="VideosRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="Videos" type="checkbox"><span>Movies and shows</span></label>
+                            <div class="fieldDescription">People first see a warning that these subtitles can be less accurate and can slow down their stream.</div>
+                        </div>
+                        <div class="lsub-opt" id="AppsRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="Apps" type="checkbox"><span>TV apps and other apps too</span></label>
+                            <div class="fieldDescription">When this is off, only Jellyfin's web client and the apps built on it have them.</div>
+                            <div class="lsub-more">Apps with a player of their own list <b>Live Subtitles</b> as one more subtitle track.<br><br>Jellyfin for Android TV gets the words as text, and the video stays as it is. For most other apps the server draws the words into the picture, so it has to convert the video, which takes more of the graphics card. People who aren't allowed to have videos converted don't see it there.<br><br>Apps that play every video themselves, such as Neptune and SenPlayer, only take a finished subtitle file. There it's called <b>Make subtitles from the sound</b>, and the server listens to the whole movie or episode as fast as it can. That isn't possible for Live TV.</div>
+                        </div>
+                    </section>
+                    <section class="lsub-card" id="KeepCard">
+                        <h2>Keeping them</h2>
+                        <div class="lsub-opt" id="KeepRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="Keep" type="checkbox"><span>Keep them for the next time</span></label>
+                            <div class="fieldDescription">The next person gets them at once. They're kept with the plugin, not next to your videos.</div>
+                            <div class="lsub-more">Once all of a movie or episode was heard, it's a normal subtitle file, so apps that can show those don't need the video converted. When at least 80% was heard, the plugin listens to the rest after the person stops watching.</div>
+                            <div class="lsub-state"><span id="Kept"></span><button is="emby-button" type="button" id="Forget" class="raised emby-button" hidden>Delete them</button></div>
+                        </div>
+                    </section>
                 </div>
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="Videos" type="checkbox"><span>Offer them for movies and shows</span></label>
-                    <div class="fieldDescription checkboxFieldDescription">People first see a warning that these subtitles can be less accurate and can slow down their stream, and that other subtitles are the better choice.</div>
+
+                <div id="PanelSpeech" role="tabpanel" aria-labelledby="TabSpeech" hidden>
+                    <section class="lsub-card">
+                        <h2>Turning speech into text</h2>
+                        <p class="lsub-lead">Understands about 100 languages. It runs on this server, and no sound is sent anywhere.</p>
+                        <div class="selectContainer">
+                            <label class="selectLabel" for="Model">Speech model</label>
+                            <select is="emby-select" id="Model" class="emby-select-withcolor emby-select">
+                                <option value="auto">Automatic: one that is there already, or else the recommended one</option>
+                                <option value="tiny">Small download (75 MB): fastest, makes the most mistakes</option>
+                                <option value="base">Recommended (142 MB)</option>
+                                <option value="small">Most accurate (466 MB): several times slower</option>
+                            </select>
+                            <div class="fieldDescription">The most accurate one helps most when speech is also translated.</div>
+                            <div class="lsub-more">A model that Subtitle Fixer (before: Subtitle Timing Fix) already downloaded is used from there. Otherwise it's downloaded from huggingface.co the first time.</div>
+                        </div>
+                        <div class="lsub-state"><span id="ModelState"></span><button is="emby-button" type="button" id="Download" class="raised emby-button" hidden>Download now</button></div>
+                    </section>
+                    <section class="lsub-card">
+                        <h2>Translation</h2>
+                        <div class="lsub-opt" id="TranslateRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="Translate" type="checkbox"><span>Translate them into the person's language</span></label>
+                            <div class="fieldDescription">When another language is spoken. Translations have more mistakes and take longer. When this is off, the subtitles are in the spoken language.</div>
+                            <div class="lsub-more">The language is the preferred subtitle language in each person's Jellyfin settings, or this server's own metadata language if they have none. It knows about 80 languages.<br><br>It runs on this server's processor, and nothing is sent anywhere. The first time it downloads a translation model of 1.3 GB, and it needs about 2 GB of memory while someone uses it.</div>
+                            <div class="lsub-state"><span id="TranslationState"></span><button is="emby-button" type="button" id="DownloadTranslation" class="raised emby-button" hidden>Download now</button></div>
+                        </div>
+                    </section>
                 </div>
-                <div class="selectContainer">
-                    <label class="selectLabel" for="Model">Speech model</label>
-                    <select is="emby-select" id="Model" class="emby-select-withcolor emby-select">
-                        <option value="auto">Automatic: one that is there already, or else the recommended one</option>
-                        <option value="tiny">Small download (75 MB): fastest, makes the most mistakes</option>
-                        <option value="base">Recommended (142 MB)</option>
-                        <option value="small">Most accurate (466 MB): several times slower</option>
-                    </select>
-                    <div class="fieldDescription">It understands about 100 languages. A model that Subtitle Timing Fix already downloaded is used from there. Otherwise it's downloaded from huggingface.co the first time.</div>
+
+                <div id="PanelServer" role="tabpanel" aria-labelledby="TabServer" hidden>
+                    <section class="lsub-card">
+                        <h2>Graphics card and processor</h2>
+                        <div class="selectContainer">
+                            <label class="selectLabel" for="Processor">Turn speech into text on</label>
+                            <select is="emby-select" id="Processor" class="emby-select-withcolor emby-select">
+                                <option value="auto">The graphics card (Intel, NVIDIA or AMD) if there is one</option>
+                                <option value="cpu">The processor only</option>
+                            </select>
+                            <div class="lsub-state"><span id="GpuState"></span><button is="emby-button" type="button" id="RetryGpu" class="raised emby-button" hidden>Try the graphics card again</button></div>
+                        </div>
+                        <div class="lsub-opt" id="ProcessorWhenBusyRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="ProcessorWhenBusy" type="checkbox"><span>Use the processor when the graphics card is too busy</span></label>
+                            <div class="fieldDescription">For example while Jellyfin converts a 4K video on the card. When this is off, people are told that these subtitles aren't available at this time.</div>
+                        </div>
+                        <div class="lsub-opt" id="ProcessorTooRow">
+                            <label class="checkboxContainer"><input is="emby-checkbox" id="ProcessorToo" type="checkbox"><span>Use both together for whole subtitle files</span></label>
+                            <div class="fieldDescription">For apps that only take a finished file, such as Neptune and SenPlayer. It's ready sooner, but the processor is busy during that time.</div>
+                            <div class="lsub-more">Up to twice as fast when both are equally quick.</div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel" for="Threads">Processor threads</label>
+                            <input is="emby-input" id="Threads" type="number" min="0" max="64" step="1">
+                            <div class="fieldDescription">0 uses half of them, and at most 4.</div>
+                        </div>
+                    </section>
+                    <section class="lsub-card">
+                        <h2>When the server is busy</h2>
+                        <p class="lsub-lead">People are then told that these subtitles aren't available at this time.</p>
+                        <div class="inputContainer">
+                            <label class="inputLabel" for="Limit">Not available from this load (percent)</label>
+                            <input is="emby-input" id="Limit" type="number" min="10" max="100" step="5">
+                            <div class="fieldDescription">Of the graphics card, or of the processor when that does the work.</div>
+                            <div class="lsub-more">The same happens when the server turns out to be too slow for one more, or can't keep up later on.<br><br>With an Intel graphics card only Jellyfin's own use can be measured beforehand. Other programs show in how fast it is.</div>
+                        </div>
+                    </section>
                 </div>
-                <div class="selectContainer">
-                    <label class="selectLabel" for="Processor">Turn speech into text on</label>
-                    <select is="emby-select" id="Processor" class="emby-select-withcolor emby-select">
-                        <option value="auto">The graphics card (Intel, NVIDIA or AMD) if there is one</option>
-                        <option value="cpu">The processor only</option>
-                    </select>
+
+                <div id="SaveRow">
+                    <button is="emby-button" type="submit" class="raised button-submit emby-button lsub-main"><span>Save</span></button>
+                    <span id="Dirty" role="status" hidden>You have unsaved changes</span>
                 </div>
-                <div class="inputContainer">
-                    <label class="inputLabel" for="Limit">Not available when the server is this busy (percent)</label>
-                    <input is="emby-input" id="Limit" type="number" min="10" max="100" step="5">
-                    <div class="fieldDescription">This looks at the graphics card, or at the processor when that does the work. People are then told that these subtitles aren't available at this time. The same happens when the server turns out to be too slow for one more, or can't keep up later on. With an Intel graphics card only Jellyfin's own use can be measured beforehand; other programs show in how fast it is.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel" for="Threads">Processor threads</label>
-                    <input is="emby-input" id="Threads" type="number" min="0" max="64" step="1">
-                    <div class="fieldDescription">0 uses half of them, and at most 4.</div>
-                </div>
-                <button is="emby-button" type="submit" class="raised button-submit block emby-button lsub-main"><span>Save</span></button>
             </form>
         </div>
     </div>
@@ -72,23 +283,146 @@
             function get(path) { return ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('LiveSubtitles/' + path), dataType: 'json' }); }
             function post(path) { return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('LiveSubtitles/' + path) }); }
 
+            // --- tabs ---
+
+            var tabs = Array.prototype.slice.call(page.querySelectorAll('#Tabs button'));
+            function openTab(tab) {
+                tabs.forEach(function (t) {
+                    var on = t === tab;
+                    t.setAttribute('aria-selected', String(on));
+                    t.tabIndex = on ? 0 : -1;
+                    $(t.getAttribute('aria-controls')).hidden = !on;
+                });
+                tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+            tabs.forEach(function (tab, i) {
+                tab.addEventListener('click', function () { openTab(tab); });
+                tab.addEventListener('keydown', function (e) {
+                    var step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+                    if (!step) return;
+                    e.preventDefault();
+                    // Jellyfin's own arrow-key navigation would move the focus once more.
+                    e.stopPropagation();
+                    var next = tabs[(i + step + tabs.length) % tabs.length];
+                    openTab(next);
+                    next.focus();
+                });
+            });
+
+            // --- longer explanations: each .lsub-more moves into a popup behind an (i) next to its setting's name ---
+
+            Array.prototype.forEach.call(page.querySelectorAll('.lsub-more'), function (more, i) {
+                var name = more.parentElement.querySelector('.checkboxContainer > span, .selectLabel, .inputLabel');
+                var info = document.createElement('span');
+                info.className = 'lsub-info';
+                info.tabIndex = 0;
+                info.setAttribute('role', 'button');
+                info.setAttribute('aria-label', 'More about this setting');
+                info.setAttribute('aria-expanded', 'false');
+                info.setAttribute('aria-describedby', 'lsub-popup' + i);
+                info.innerHTML = '<span class="material-icons info" aria-hidden="true"></span>';
+                more.className = 'lsub-popup';
+                more.id = 'lsub-popup' + i;
+                more.setAttribute('role', 'tooltip');
+                info.appendChild(more);
+                name.appendChild(info);
+            });
+            function openInfo(info) {
+                Array.prototype.forEach.call(page.querySelectorAll('.lsub-info'), function (o) {
+                    var open = o === info && !o.classList.contains('open');
+                    o.classList.toggle('open', open);
+                    o.setAttribute('aria-expanded', String(open));
+                });
+            }
+            // Hovering or focusing shows one; a tap keeps it open until a tap elsewhere or Escape.
+            page.addEventListener('click', function (e) {
+                var info = e.target.closest('.lsub-info');
+                if (info) e.preventDefault(); // it's inside the label, which would tick the box
+                if (!e.target.closest('.lsub-popup')) openInfo(info);
+            }, true);
+            page.addEventListener('keydown', function (e) {
+                var info = e.target.closest('.lsub-info');
+                if (e.key === 'Escape') { openInfo(null); if (info) info.blur(); }
+                else if (info && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openInfo(info); }
+            });
+            // Keep a popup inside the window: move it left by however much it sticks out.
+            ['mouseover', 'focusin', 'click'].forEach(function (n) {
+                page.addEventListener(n, function (e) {
+                    var info = e.target.closest('.lsub-info');
+                    if (!info) return;
+                    var popup = info.querySelector('.lsub-popup');
+                    popup.style.marginLeft = '';
+                    var over = popup.getBoundingClientRect().right - (document.documentElement.clientWidth - 12);
+                    if (over > 0) popup.style.marginLeft = -over + 'px';
+                });
+            });
+
+            // --- state ---
+
+            var synced = 0;
+            function setDirty(on) { $('Dirty').hidden = !on; }
+
+            // Settings that do nothing with the others as they are now are left out. What they are set to is kept.
+            function showRows() {
+                var cpu = $('Processor').value === 'cpu';
+                $('OfferCard').hidden = $('KeepCard').hidden = !$('Videos').checked;
+                $('OfferText').textContent = $('Offer').value === 'always' ? 'In every player.'
+                    : $('Offer').value === 'missing' ? 'In every player. Any subtitles in their language count, on time or not.'
+                    : synced ? 'In every player. Subtitle Fixer has synced ' + synced + (synced === 1 ? ' subtitle' : ' subtitles') + ' so far. Others in their language don\'t count.'
+                    : 'In every player. Subtitle Fixer hasn\'t synced any subtitles on this server yet, so Live Subtitles always show for now.';
+                $('ProcessorWhenBusyRow').hidden = cpu;
+                $('ProcessorTooRow').hidden = cpu || !$('Apps').checked || !$('Videos').checked;
+            }
+
+            function showAttention(s) {
+                var list = [];
+                if (!s.Supported) list.push(['Jellyfin doesn\'t run on Linux (x64 or arm64) here, so the plugin can\'t listen to audio.']);
+                if (s.Gpu.Problem) list.push([s.Gpu.Problem, 'TabServer']);
+                if (s.Model.Error) list.push([s.Model.Error, 'TabSpeech']);
+                if ($('Translate').checked && !s.Translation.Supported) list.push(['This server\'s processor can\'t translate.', 'TabSpeech']);
+                else if ($('Translate').checked && s.Translation.Crashed) list.push(['Translating is off, because Jellyfin stopped while the translation model was loaded.', 'TabSpeech']);
+                else if ($('Translate').checked && s.Translation.Error) list.push([s.Translation.Error, 'TabSpeech']);
+                $('AttentionList').replaceChildren.apply($('AttentionList'), list.map(function (item) {
+                    var li = document.createElement('li');
+                    var to = item[1] ? li.appendChild(document.createElement('button')) : li;
+                    to.textContent = item[0];
+                    if (item[1]) { to.type = 'button'; to.addEventListener('click', function () { openTab($(item[1])); }); }
+                    return li;
+                }));
+                $('Attention').hidden = !list.length;
+            }
+
             function loadStatus() {
                 clearTimeout(timer);
                 if (!page.isConnected) return Promise.resolve();
                 return get('Admin/Status').then(function (s) {
-                    $('Unsupported').hidden = s.Supported;
+                    showAttention(s);
+                    synced = s.Synced;
+                    showRows();
                     var m = s.Model;
                     var loading = m.Progress !== null && m.Progress !== undefined;
-                    $('ModelState').textContent = m.Ready ? 'The speech model is ready' + (m.Shared ? ' (shared with Subtitle Timing Fix, so nothing is downloaded twice).' : '.')
+                    $('ModelState').textContent = m.Ready ? 'The speech model is ready' + (m.Shared ? ' (shared with Subtitle Fixer, so nothing is downloaded twice).' : '.')
                         : loading ? 'Downloading the speech model: ' + Math.round(m.Progress * 100) + ' %'
                         : (m.Error ? m.Error + ' ' : '') + 'The speech model (' + m.Megabytes + ' MB) will be downloaded the first time it\'s needed.';
                     $('Download').hidden = m.Ready || loading;
+                    var t = s.Translation;
+                    var fetching = t.Progress !== null && t.Progress !== undefined;
+                    $('TranslationState').textContent = !t.Supported ? 'This server\'s processor can\'t do this: it has no AVX2. In a virtual machine, the processor type "host" may help.'
+                        : t.Crashed ? 'Jellyfin stopped the last time the translation model was loaded, so it isn\'t used now.'
+                        : t.Ready ? 'The translation model is ready.'
+                        : fetching ? 'Downloading the translation model: ' + Math.round(t.Progress * 100) + ' %'
+                        : (t.Error ? t.Error + ' ' : '') + 'The translation model (' + t.Megabytes + ' MB) will be downloaded the first time it\'s needed.';
+                    $('DownloadTranslation').hidden = !t.Supported || fetching || (t.Ready && !t.Crashed);
+                    $('DownloadTranslation').textContent = t.Crashed ? 'Try it again' : 'Download now';
                     var cpu = $('Processor').value === 'cpu';
                     $('GpuState').textContent = s.Gpu.Problem ? s.Gpu.Problem : cpu ? '' : s.Gpu.Found ? 'The graphics card is used.'
                         : s.Gpu.None ? 'No graphics card that can do this was found, so the processor does it.' : 'The graphics card is looked for the first time someone turns them on.';
                     $('RetryGpu').hidden = !s.Gpu.Problem;
+                    $('Now').hidden = !s.Count;
                     $('Now').textContent = s.Count ? 'Now: ' + s.Count + (s.Count === 1 ? ' player' : ' players') + ', ' + s.Load + '% of what the server can do.' : '';
-                    if (loading || s.Count) timer = setTimeout(loadStatus, loading ? 1500 : 5000);
+                    $('Kept').textContent = s.Kept.Count ? 'Kept now: ' + s.Kept.Count + ' (' + (s.Kept.Bytes < 1048576 ? Math.ceil(s.Kept.Bytes / 1024) + ' KB' : (s.Kept.Bytes / 1048576).toFixed(1) + ' MB') + ').' : '';
+                    $('Forget').hidden = !s.Kept.Count;
+                    if (loading || fetching || s.Count) timer = setTimeout(loadStatus, loading || fetching ? 1500 : 5000);
                 });
             }
 
@@ -96,29 +430,54 @@
                 $('Download').hidden = true;
                 post('Admin/Model').then(function () { setTimeout(loadStatus, 500); });
             });
+            $('DownloadTranslation').addEventListener('click', function () {
+                $('DownloadTranslation').hidden = true;
+                post('Admin/Translation').then(function () { setTimeout(loadStatus, 500); });
+            });
             $('RetryGpu').addEventListener('click', function () { post('Admin/Gpu/Reset').then(loadStatus); });
+
+            $('Forget').addEventListener('click', function () {
+                $('Forget').hidden = true;
+                post('Admin/Kept/Clear').then(loadStatus, loadStatus);
+            });
 
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos'].forEach(function (k) { $(k).checked = c[k]; });
+                    ['LiveTv', 'Videos', 'Translate', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { $(k).checked = c[k]; });
+                    $('Offer').value = !c.OnlyWhenMissing ? 'always' : c.OnlySyncedCount ? 'synced' : 'missing';
                     ['Model', 'Processor', 'Limit', 'Threads'].forEach(function (k) { $(k).value = c[k]; });
+                    showRows();
+                    setDirty(false);
                     return loadStatus();
                 }).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
             });
             page.addEventListener('pagehide', function () { clearTimeout(timer); });
 
+            ['input', 'change'].forEach(function (n) {
+                $('LiveSubtitlesForm').addEventListener(n, function () { setDirty(true); showRows(); });
+            });
+
             $('LiveSubtitlesForm').addEventListener('submit', function (e) {
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos'].forEach(function (k) { c[k] = $(k).checked; });
+                    ['LiveTv', 'Videos', 'Translate', 'Apps', 'Keep', 'ProcessorWhenBusy', 'ProcessorToo'].forEach(function (k) { c[k] = $(k).checked; });
+                    c.OnlyWhenMissing = $('Offer').value !== 'always';
+                    c.OnlySyncedCount = $('Offer').value === 'synced';
                     c.Model = $('Model').value;
                     c.Processor = $('Processor').value;
-                    c.Limit = $('Limit').value = Math.min(100, Math.max(10, parseInt($('Limit').value, 10) || 85));
+                    c.Limit = $('Limit').value = Math.min(100, Math.max(10, isNaN(parseInt($('Limit').value, 10)) ? 85 : parseInt($('Limit').value, 10)));
                     c.Threads = $('Threads').value = Math.max(0, Math.min(64, parseInt($('Threads').value, 10) || 0));
                     return ApiClient.updatePluginConfiguration(ID, c);
-                }).then(function (r) { Dashboard.processPluginConfigurationUpdateResult(r); return loadStatus(); });
+                }).then(function (r) {
+                    setDirty(false);
+                    Dashboard.processPluginConfigurationUpdateResult(r);
+                    return loadStatus();
+                }, function () {
+                    Dashboard.hideLoadingMsg();
+                    Dashboard.alert('The settings couldn\'t be saved. Try again.');
+                });
                 return false;
             });
         })();

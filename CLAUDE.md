@@ -10,6 +10,11 @@ Jellyfin plugin (C#, `Jellyfin.Plugin.LiveSubtitles/`) that makes subtitles from
 - A channel plays right at its newest piece, so `client.js` goes back once by `Behind` (or holds the video when there's nothing to go back to yet).
 - **In the player** (`client.js`): Jellyfin's `playbackManager` comes from its webpack modules (found by what the module contains, so it survives new ids). The menu entry keeps the chosen track's `data-id`, so Jellyfin does nothing with it itself. Subtitle Timing Fix adds an entry with the class `stf-sync` to the same menu.
 - **With Subtitle Timing Fix** (kylerobi/jellyfin-plugin-subtitle-timing-fix): `ModelStore` also looks in that plugin's folder, and waits for a download that is going on there; that plugin does the same with this one's folder. Both take turns on the graphics card through a semaphore in `AppDomain` data (`KyleRobi.SpeechGpuLane`). Keep these names, the file names and `runtimes/` the same in both. Changes to `SpeechEngine`, `ModelStore` and `AudioReader` usually belong in both.
+- **Android TV app** (`AppProfile`, `AppText`): gets WebVTT over HLS, so the video isn't converted. Its request for one piece of text waits until the words are there. `AppProfile` adds the made-up format `livevtt` to the app's profile, because with `webvtt` Jellyfin would pick a whole file. Only for apps whose code shows that they turn such a track on by themselves and wait for it (`TakeText`). A channel's pieces of text mirror Jellyfin's own, and `LiveSound.Clock` puts them on the stream's clock.
+- **Other apps with their own player** (`Apps/`): `AppTrack` adds a track to the media sources that no app can draw itself (external `dvbsub`), so Jellyfin always burns it in. `Pictures` replaces that input in ffmpeg's command by PNG pictures over a socket, 4 a second. The overlay waits for the next picture, so words are never late and nothing is made ahead of the player (`Ahead`). When ffmpeg's input ends, the video goes on without subtitles. Never make a subtitle file in advance: the maintainer doesn't want that.
+- For a channel, `ChannelSound` opens the same address as Jellyfin's ffmpeg: the HLS pieces can't be used, because they wait for the words. Jellyfin numbers no streams (-1) of some channels, hence `NoVideo` in `Pictures`.
+- Jellyfin empties its transcode folder when `TranscodeManager` is created, which can be after the first channel was opened. `EarlyStart` creates it earlier.
+- Apps that show the server's web page are listed in `AppTrack.WithWebPage`. Others that do get both, so `client.js` takes the extra track out of the menu.
 - `GpuChoice` keeps a "busy" file, so a driver crash that takes Jellyfin down turns the graphics card off.
 - **No AVX2** (common in virtual machines): only `libggml-cpu` of the Vulkan build needs it, so `SpeechEngine.WithoutAvx2` loads that file from the NoAvx build. Test with `DOTNET_EnableAVX2=0`.
 - Jellyfin's API leaves out null values, so in the web files test with `!x`, not `x === null`.
@@ -41,3 +46,7 @@ Test builds are numbered `<latest release>.<100 + commit count>` (`0.1.0.<n>` be
 - Never delete or recreate a release after the workflow ran; never edit `manifest.json` by hand except to remove a broken entry or reword a changelog. A release's version can't be reused.
 - After any beta or release, refresh the catalog: `gh api -X POST repos/kylerobi/jellyfin-plugin-repo/actions/workflows/update-catalog.yml/dispatches -f ref=main`.
 - Changelogs are for users, in plain words (`Changelog:` lines in commit messages; `Changelog: none` to skip).
+
+## Tabs and Menus notice
+
+The settings page starts with a notice that asks for the Tabs and Menus plugin (`needsTabsAndMenus`). Every plugin of the catalog has the same block; its source is `docs/needs-tabs-and-menus.html` in jellyfin-plugin-tabs-and-menus. Change it there first, then copy it. A production release with it has to come after Tabs and Menus 2.1.0 is in production.

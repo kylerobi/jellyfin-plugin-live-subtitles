@@ -24,6 +24,13 @@
     <PackageReference Include="Jellyfin.Model" Version="12.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- For drawing subtitles into the picture, for apps with a player of their own. -->
+    <PackageReference Include="SkiaSharp" Version="3.119.4">
+      <ExcludeAssets>runtime;native</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4">
+      <ExcludeAssets>runtime;native</ExcludeAssets>
+    </PackageReference>
     <PackageReference Include="Whisper.net" Version="1.9.1" />
   </ItemGroup>
 

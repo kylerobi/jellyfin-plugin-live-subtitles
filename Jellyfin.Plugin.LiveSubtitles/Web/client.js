@@ -148,6 +148,12 @@
         return entry;
     }
 
+    // The line for the track that apps with a player of their own get. Some TV apps have that, and show this page too.
+    function drawnTrack(sheet, now) {
+        var track = (now.source.MediaStreams || []).find(function (s) { return s.Type === 'Subtitle' && s.IsExternal && /^Live Subtitles \(/.test(s.Title || ''); });
+        return track ? sheet.querySelector('.actionSheetMenuItem[data-id="' + track.Index + '"]') : null;
+    }
+
     function extendSubtitleMenu(sheet) {
         if (sheet.dataset.livesubs || Date.now() - subtitleMenu > 5000) return;
         var now = playing();
@@ -157,6 +163,9 @@
         var chosen = sheet.querySelector('.actionSheetMenuItem[data-id="' + number + '"]');
         if (!chosen) return; // some other menu
         sheet.dataset.livesubs = '1';
+        var track = drawnTrack(sheet, now);
+        if (track === chosen) return; // on already, drawn into the picture by the server
+        if (track && mayListen(now)) track.remove(); // this page can do it without converting the video
         addListenEntry(sheet, chosen, now);
     }
 

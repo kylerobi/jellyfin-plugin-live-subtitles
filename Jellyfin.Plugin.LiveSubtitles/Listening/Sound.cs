@@ -65,7 +65,16 @@ public sealed class LiveSound(AudioReader reader, ITranscodeManager transcodes, 
 
     public bool Live => true;
 
+    /// <summary>Gets what the stream's own clock says more than the playlist.</summary>
+    public double? Clock { get; private set; }
+
     public double Edge => _segments.Count > 0 ? _segments[^1].Start + _segments[^1].Length : 0;
+
+    /// <summary>Gets the pieces so far, by the playlist.</summary>
+    public IReadOnlyList<(double Start, double Length)> Pieces => _segments.Select(s => (s.Start, s.Length)).ToList();
+
+    /// <summary>Gets the longest a piece may be, by the playlist.</summary>
+    public int Target { get; private set; }
 
     /// <summary>Gets the length of the longest piece, which is how far behind the broadcast the newest one can be.</summary>
     public double LongestPiece => _segments.Count > 0 ? _segments.TakeLast(20).Max(s => s.Length) : 0;
@@ -100,6 +109,10 @@ public sealed class LiveSound(AudioReader reader, ITranscodeManager transcodes, 
             {
                 _ = double.TryParse(line[8..].Split(',')[0], CultureInfo.InvariantCulture, out length);
             }
+            else if (line.StartsWith("#EXT-X-TARGETDURATION:", StringComparison.Ordinal) && int.TryParse(line[22..], CultureInfo.InvariantCulture, out var target))
+            {
+                Target = target;
+            }
             else if (line.Length > 0 && line[0] != '#')
             {
                 segments.Add(new Segment(Path.Combine(folder, Path.GetFileName(line)), start, length));
@@ -132,6 +145,11 @@ public sealed class LiveSound(AudioReader reader, ITranscodeManager transcodes, 
         try
         {
             var (samples, picture, sound) = await reader.SegmentAsync(files, cancellationToken).ConfigureAwait(false);
+            if ((picture ?? sound) - next.Start is { } clock && (Clock is not { } known || Math.Abs(known - clock) > 1))
+            {
+                Clock = clock; // sound can start a bit beside the picture, so small differences mean nothing
+            }
+
             _silent = samples.Length > 0 ? 0 : _silent + 1;
 
             // The player shows the first picture of a piece at the piece's start. Sound can start a bit earlier or later.

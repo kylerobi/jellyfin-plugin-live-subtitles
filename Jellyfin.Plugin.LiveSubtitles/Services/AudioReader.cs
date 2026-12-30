@@ -16,6 +16,36 @@ public sealed class AudioReader(IMediaEncoder encoder, ILogger<AudioReader> logg
         return MemoryMarshal.Cast<byte, float>(bytes.AsSpan(0, bytes.Length / 4 * 4)).ToArray();
     }
 
+    /// <summary>The time at which a file starts by its own clock, in seconds. Nearly always 0.</summary>
+    public async Task<double> StartAsync(string path, CancellationToken cancellationToken)
+    {
+        var info = new ProcessStartInfo(encoder.ProbePath) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in (string[])["-v", "quiet", "-show_entries", "format=start_time", "-of", "csv=p=0", "file:" + path])
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("ffprobe didn't start.");
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            var text = await process.StandardOutput.ReadToEndAsync(limit.Token).ConfigureAwait(false);
+            return double.TryParse(text.Trim(), CultureInfo.InvariantCulture, out var start) ? start : 0;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return 0;
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(true);
+            }
+        }
+    }
+
     /// <summary>
     /// The sound of one piece of a stream that Jellyfin is sending. The times are the stream's own, of the first picture and of
     /// the first sound; null when there's none.

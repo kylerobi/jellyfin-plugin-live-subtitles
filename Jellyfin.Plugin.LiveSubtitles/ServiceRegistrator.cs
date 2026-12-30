@@ -1,8 +1,12 @@
+using Jellyfin.Plugin.LiveSubtitles.Apps;
 using Jellyfin.Plugin.LiveSubtitles.Listening;
 using Jellyfin.Plugin.LiveSubtitles.Services;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.LiveSubtitles;
@@ -16,6 +20,14 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<AudioReader>();
         serviceCollection.AddSingleton<Listener>();
         serviceCollection.AddSingleton<WebHook>();
+
+        // For apps with a player of their own.
+        serviceCollection.AddSingleton<AppText>();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<AppProfile>());
+        serviceCollection.AddSingleton<Pictures>();
+        Wrapped<IMediaSourceManager>.Register(serviceCollection, AppTrack.Call);
+        Wrapped<ITranscodeManager>.Register(serviceCollection, Pictures.Call);
+        serviceCollection.AddHostedService<EarlyStart>();
 
         // Runs in front of Jellyfin's own request pipeline, so it sees /web/index.html before the static file handler.
         serviceCollection.AddTransient<IStartupFilter, WebHookStartupFilter>();

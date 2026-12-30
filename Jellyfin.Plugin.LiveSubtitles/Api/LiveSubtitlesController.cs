@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Jellyfin.Plugin.LiveSubtitles.Apps;
 using Jellyfin.Plugin.LiveSubtitles.Listening;
 using Jellyfin.Plugin.LiveSubtitles.Services;
 using MediaBrowser.Controller.Entities;
@@ -12,7 +13,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Api;
 [ApiController]
 [Authorize]
 [Route("LiveSubtitles")]
-public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library) : ControllerBase
+public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library, AppText text) : ControllerBase
 {
     private const string Admin = "RequiresElevation";
 
@@ -90,6 +91,37 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
     {
         listener.Find(id, Owner)?.Stop.Cancel();
         return NoContent();
+    }
+
+    /// <summary>The pieces of text for an app that takes them so. See <see cref="AppText"/>.</summary>
+    [HttpGet("Text/{source}/{track:int}/subtitles.m3u8")]
+    public async Task<ActionResult> List([FromRoute] string source, [FromRoute] int track)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return UserId is { } user && await text.ListAsync(Device, user, source, track, User.FindFirst("Jellyfin-Token")?.Value ?? string.Empty, HttpContext.RequestAborted).ConfigureAwait(false) is { } list
+            ? Content(list, "application/vnd.apple.mpegurl")
+            : NotFound();
+    }
+
+    [HttpGet("Text/{source}/{track:int}/live-{number:int}.vtt")]
+    public async Task Piece([FromRoute] string source, [FromRoute] int track, [FromRoute] int number)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (UserId is not { } user || !text.Has(Device, source, track))
+        {
+            Response.StatusCode = 404;
+            return;
+        }
+
+        Response.ContentType = "text/vtt; charset=utf-8";
+        try
+        {
+            await text.WriteAsync(Device, user, source, track, number, Response.Body, HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            // The app went somewhere else in the video.
+        }
     }
 
     /// <summary>What the settings page shows.</summary>

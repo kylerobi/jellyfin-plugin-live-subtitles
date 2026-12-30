@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Listening;
 /// <summary>Subtitles being made for one player.</summary>
 public sealed class Viewer
 {
-    private readonly List<Line> _lines = [];
+    private readonly Lock _lock = new();
     private double _at;
     private double _done;
     private bool _paused;
@@ -55,18 +55,17 @@ public sealed class Viewer
         set => Volatile.Write(ref _done, value);
     }
 
-    /// <summary>Gets or sets what tells up to where everything from a time on has been listened to.</summary>
-    internal Func<double, double>? Heard { get; set; }
+    /// <summary>Gets what was heard so far, by this one, others and earlier ones.</summary>
+    public Transcript Words { get; init; } = new();
+
+    /// <summary>Gets a value indicating whether nobody is watching: it only listens to the little that is still missing.</summary>
+    public bool Filling { get; init; }
 
     /// <summary>Up to where everything from this time on has been listened to, or the time itself when nothing has.</summary>
-    public double HeardFrom(double at)
-    {
-        var to = Heard?.Invoke(at) ?? at;
-        return to >= Finish - 0.5 ? double.MaxValue : to;
-    }
+    public double HeardFrom(double at) => Words.HeardFrom(at);
 
-    /// <summary>Gets or sets where the sound of a video turned out to end.</summary>
-    internal double Finish { get; set; } = double.MaxValue;
+    /// <summary>Whether the words of this moment are there.</summary>
+    public bool Knows(double at) => (Live ? Done : HeardFrom(at)) >= at + 0.3;
 
     public CancellationTokenSource Stop { get; } = new();
 
@@ -75,7 +74,7 @@ public sealed class Viewer
     {
         get
         {
-            lock (_lines)
+            lock (_lock)
             {
                 return _at + (_paused ? 0 : Math.Min(5, Quiet.TotalSeconds));
             }
@@ -89,7 +88,7 @@ public sealed class Viewer
 
     public void Tell(double at, bool paused)
     {
-        lock (_lines)
+        lock (_lock)
         {
             _at = at;
             _paused = paused;
@@ -97,39 +96,11 @@ public sealed class Viewer
         }
     }
 
-    public void Add(IEnumerable<Line> lines)
-    {
-        lock (_lines)
-        {
-            _lines.AddRange(lines);
-        }
-    }
+    public IReadOnlyList<Line> After(int count) => Words.Skip(count);
 
-    public IReadOnlyList<Line> After(int count)
-    {
-        lock (_lines)
-        {
-            return _lines.Skip(count).ToList();
-        }
-    }
+    public IReadOnlyList<Line> Between(double from, double to) => Words.Between(from, to);
 
-    /// <summary>The subtitles that show between two times, in the order they were made.</summary>
-    public IReadOnlyList<Line> Between(double from, double to)
-    {
-        lock (_lines)
-        {
-            return _lines.Where(l => l.Start < to && l.End > from).ToList();
-        }
-    }
-
-    /// <summary>What is said at a time.</summary>
-    public string? LineAt(double at)
-    {
-        lock (_lines)
-        {
-            return _lines.FindLast(l => l.Start <= at && l.End > at)?.Text;
-        }
-    }
+    public string? LineAt(double at) => Words.LineAt(at);
 
     public void Running() => State = "running";
 
@@ -151,6 +122,7 @@ public sealed class Listener(
     IMediaSourceManager sources,
     ITranscodeManager transcodes,
     ILocalizationManager languages,
+    KeptStore kept,
     IHostApplicationLifetime lifetime,
     ILogger<Listener> logger)
 {
@@ -163,6 +135,9 @@ public sealed class Listener(
     private const double Ahead = 40;
 
     private const int Most = 12;
+
+    /// <summary>The part of a video after which the rest is listened to as well.</summary>
+    private const double MostlyHeard = 0.8;
 
     /// <summary>A few seconds of sound that aren't text by now come too late for anyone.</summary>
     private static readonly TimeSpan TooLong = TimeSpan.FromSeconds(25);
@@ -177,8 +152,8 @@ public sealed class Listener(
     private bool _onGpu;
     private int _users;
 
-    /// <summary>Gets how many are being made now.</summary>
-    public int Count => _all.Values.Count(l => !l.Over);
+    /// <summary>Gets how many are being made now. Those that only show what was kept don't count.</summary>
+    public int Count => Volatile.Read(ref _users);
 
     /// <summary>Gets the part of the time that all of them take together.</summary>
     public double Load => _all.Values.Sum(l => l.Load);
@@ -240,24 +215,19 @@ public sealed class Listener(
         var voices = source.MediaStreams.Where(s => s.Type == MediaStreamType.Audio && !s.IsExternal).ToList();
         var voice = voices.FirstOrDefault(s => s.Index == audioIndex) ?? voices.FirstOrDefault(s => s.Index == source.DefaultAudioStreamIndex) ?? voices.FirstOrDefault();
 
-        // Jellyfin's own numbers count external subtitles first; ffmpeg doesn't know those.
-        return voice is null ? null : (new FileSound(reader, source.Path, source.MediaStreams.Count(s => !s.IsExternal && s.Index < voice.Index), (source.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerSecond), voice.Language);
+        return voice is null ? null : (new FileSound(reader, source.Path, IndexInFile(source, voice), (source.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerSecond), voice.Language);
     }
+
+    /// <summary>Jellyfin's own numbers count external subtitles first; ffmpeg doesn't know those.</summary>
+    internal static int IndexInFile(MediaSourceInfo source, MediaStream voice) => source.MediaStreams.Count(s => !s.IsExternal && s.Index < voice.Index);
 
     /// <summary>Starts with this sound.</summary>
     public Viewer Start(string owner, ISound sound, string? language, double at, bool drawn = false)
     {
-        var listening = new Viewer { Owner = owner, Live = sound.Live, Done = at, Drawn = drawn };
+        var words = sound is FileSound file ? kept.Take(file.Path, file.Stream) : new Transcript();
+        var listening = new Viewer { Owner = owner, Live = sound.Live, Done = at, Drawn = drawn, Words = words };
         listening.Tell(at, false);
-        if (Count >= Most)
-        {
-            listening.End("unavailable", Unavailable(sound.Live));
-        }
-        else
-        {
-            _ = Task.Run(() => RunAsync(listening, sound, Code(language)), CancellationToken.None);
-        }
-
+        _ = Task.Run(() => RunAsync(listening, sound, Code(language)), CancellationToken.None);
         _all[listening.Id] = listening;
         return listening;
     }
@@ -277,9 +247,21 @@ public sealed class Listener(
     private async Task RunAsync(Viewer listening, ISound sound, string? language)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(listening.Stop.Token, lifetime.ApplicationStopping);
-        Interlocked.Increment(ref _users);
+        var counted = false;
         try
         {
+            if (!listening.Live && !listening.Filling && !await UntilNeededAsync(listening, stop.Token).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            counted = true;
+            if (Interlocked.Increment(ref _users) > Most)
+            {
+                listening.End("unavailable", Unavailable(listening.Live));
+                return;
+            }
+
             if (await BusyAsync(stop.Token).ConfigureAwait(false) is { } busy)
             {
                 logger.LogInformation("No Live Subtitles now: the server is {Busy:0}% busy", busy * 100);
@@ -310,18 +292,68 @@ public sealed class Listener(
         finally
         {
             listening.Load = 0;
-            if (Interlocked.Decrement(ref _users) == 0)
+            if (counted && Interlocked.Decrement(ref _users) == 0)
             {
                 _ = Task.Run(PutAwayAsync, CancellationToken.None);
+            }
+
+            if (kept.Release(listening.Words) && listening is { State: "ended", Filling: false } && sound is FileSound file)
+            {
+                FillIn(listening.Words, file, language);
             }
         }
     }
 
+    /// <summary>Waits while everything the person sees soon was heard before. False when they're gone.</summary>
+    private static async Task<bool> UntilNeededAsync(Viewer listening, CancellationToken cancellationToken)
+    {
+        while (listening.At is var at && listening.HeardFrom(at) > at + Ahead)
+        {
+            if (listening.Quiet > Gone)
+            {
+                listening.End("ended", null);
+                return false;
+            }
+
+            if (listening.State == "starting")
+            {
+                listening.Running();
+            }
+
+            await Task.Delay(300, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// People skip the beginning and stop at the credits. When only a little is missing, that is listened to afterwards, so
+    /// there's a whole subtitle file, for which no app needs the video converted.
+    /// </summary>
+    private void FillIn(Transcript words, FileSound sound, string? language)
+    {
+        bool Worth(Transcript heard) => heard is { Key: not null, Complete: false } && heard.Length() > sound.Edge * MostlyHeard;
+        if (!Worth(words) || lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var again = kept.Take(sound.Path, sound.Stream);
+        if (!Worth(again))
+        {
+            kept.Release(again); // the file was replaced, for example
+            return;
+        }
+
+        var filling = new Viewer { Owner = "nobody", Live = false, Filling = true, Words = again };
+        _ = Task.Run(() => RunAsync(filling, sound, language), CancellationToken.None);
+    }
+
     private async Task ListenAsync(Viewer listening, ISound sound, string? language, CancellationToken cancellationToken)
     {
-        var writer = new SpeechWriter(() => _engine!, language, sound.Live);
-        var done = new Covered();
-        listening.Heard = done.After;
+        var words = listening.Words;
+        var writer = new SpeechWriter(() => _engine!, language ?? words.Language, sound.Live);
+        var saved = Stopwatch.GetTimestamp();
         double late = 0, highest = 0;
         var measured = 0;
         var live = sound as LiveSound;
@@ -329,9 +361,14 @@ public sealed class Listener(
 
         // On a channel the player goes back a little, so start there.
         double Behind() => live is null ? 0 : live.LongestPiece + SpeechWriter.LongestInHurry + 2 + Math.Min(6, highest);
-        var from = live is null ? listening.At : Math.Max(0, Math.Min(listening.At, live.Edge - Behind()));
+        var from = !sound.Live ? words.After(listening.At) : live is null ? listening.At : Math.Max(0, Math.Min(listening.At, live.Edge - Behind()));
         writer.MoveTo(from);
-        done.MoveTo(from);
+        var heard = words.Begin(from);
+        if (from > listening.At + 1)
+        {
+            listening.Running(); // the first words are there already
+        }
+
         var next = from;
         while (true)
         {
@@ -346,14 +383,36 @@ public sealed class Listener(
             listening.Edge = live?.Edge ?? 0;
             listening.Behind = Behind();
 
+            if (listening.Filling)
+            {
+                if (words.Complete)
+                {
+                    listening.End("ended", null);
+                    return;
+                }
+
+                listening.Tell(words.After(0), true);
+                if (Count > 1)
+                {
+                    await Task.Delay(2000, cancellationToken).ConfigureAwait(false); // people who are watching go first
+                    continue;
+                }
+            }
+
+            if (Stopwatch.GetElapsedTime(saved) > TimeSpan.FromMinutes(1))
+            {
+                saved = Stopwatch.GetTimestamp();
+                kept.Save(words);
+            }
+
             // The person went somewhere else in the video, or it goes faster than the words can be recognized.
             var at = listening.At;
-            var needed = done.After(at);
+            var needed = words.After(at);
             if (!sound.Live ? (needed > next + 1 || needed < writer.Start - 1) : at > next + 5)
             {
                 next = needed;
                 writer.MoveTo(next);
-                done.MoveTo(next);
+                heard = words.Begin(next);
                 listening.Done = next;
             }
 
@@ -375,14 +434,21 @@ public sealed class Listener(
             }
             else if (!sound.Live)
             {
+                var before = next;
                 await FinishAsync(true).ConfigureAwait(false);
                 if (listening.Over)
                 {
                     return;
                 }
 
+                if (next != before)
+                {
+                    continue;
+                }
+
                 listening.Done = double.MaxValue;
-                listening.Finish = next;
+                words.Add(heard, next, []);
+                words.End(next);
 
                 if (listening.State == "starting")
                 {
@@ -433,6 +499,16 @@ public sealed class Listener(
                     await _one.WaitAsync(limit.Token).ConfigureAwait(false);
                     try
                     {
+                        // Someone else who watches the same may have listened to this in the meantime.
+                        if (!sound.Live && words.After(writer.Start) is var known && known > writer.Start + 1)
+                        {
+                            next = known;
+                            writer.MoveTo(next);
+                            heard = words.Begin(next);
+                            listening.Done = next;
+                            return;
+                        }
+
                         made = await writer.NextAsync(all, limit.Token).ConfigureAwait(false);
                     }
                     finally
@@ -449,7 +525,7 @@ public sealed class Listener(
 
                 if (made is null)
                 {
-                    done.Add(writer.Start);
+                    words.Add(heard, writer.Start, []);
                     listening.Done = writer.Start;
                     if (listening.State == "starting" && writer.Start > from + 5)
                     {
@@ -459,8 +535,8 @@ public sealed class Listener(
                     return;
                 }
 
-                listening.Add(made.Lines);
-                done.Add(writer.Start);
+                words.Add(heard, writer.Start, made.Lines);
+                words.Language = writer.Language;
                 listening.Done = writer.Start;
 
                 // Is this server fast enough, together with the others?
@@ -468,7 +544,7 @@ public sealed class Listener(
                 highest = Math.Max(highest * 0.95, made.Seconds);
                 var load = made.Seconds / Math.Max(1, made.Length);
                 listening.Load = measured == 1 ? load : (listening.Load * 0.8) + (load * 0.2);
-                if (listening.Drawn ? measured == 6 && Load > MostLoadDrawn : measured == 2 && Load > MostLoad)
+                if (listening.Drawn ? measured == 6 && Load > MostLoadDrawn : measured == 2 && (listening.Filling ? listening.Load : Load) > MostLoad)
                 {
                     logger.LogInformation("No Live Subtitles now: they would keep the server busy {Load:0}% of the time", Load * 100);
                     listening.End("unavailable", Unavailable(listening.Live));
@@ -566,47 +642,5 @@ public sealed class Listener(
         {
             _one.Release();
         }
-    }
-
-    /// <summary>Which parts of a video have been listened to.</summary>
-    private sealed class Covered
-    {
-        private readonly List<(double From, double To)> _parts = [];
-        private double? _from;
-
-        /// <summary>Everything since the last jump, up to here.</summary>
-        public void Add(double to)
-        {
-            lock (_parts)
-            {
-                if (_from is { } from && to > from)
-                {
-                    _parts.RemoveAll(p => p.From == from);
-                    _parts.Add((from, to));
-                }
-            }
-        }
-
-        /// <summary>The first time from here on that hasn't been listened to.</summary>
-        public double After(double at)
-        {
-            lock (_parts)
-            {
-                for (var i = 0; i <= _parts.Count; i++)
-                {
-                    var found = _parts.Where(p => p.From - 0.5 <= at && p.To > at).Select(p => (double?)p.To).Max();
-                    if (found is null)
-                    {
-                        break;
-                    }
-
-                    at = found.Value;
-                }
-            }
-
-            return at;
-        }
-
-        public void MoveTo(double from) => _from = from;
     }
 }

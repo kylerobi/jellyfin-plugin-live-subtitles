@@ -11,7 +11,7 @@ A Jellyfin plugin that makes subtitles from the sound while someone watches. It'
 
 - **They have mistakes.** Names and unclear speech often go wrong. For movies and shows, people first see a warning that these subtitles can be less accurate and can slow down their stream, and that other subtitles are the better choice.
 - **Live TV plays about 12 seconds behind the broadcast** with them on, so the words are there in time.
-- They aren't saved.
+- **Those of movies and shows are kept for the next time.** See below.
 - **For most TV apps, the server converts the video while they're on.** See below.
 
 ## TV apps and other apps
@@ -23,12 +23,23 @@ Jellyfin's web client and the apps built on it draw the subtitles over the video
 | Jellyfin for Android TV (also on Google TV and Fire TV) | As text, a few seconds at a time | Stays as it is |
 | Others, such as those for Apple TV, Roku and Samsung | Drawn into the picture | Converted by the server, which takes more of the graphics card or processor |
 
-- Nothing is made in advance or saved, and nothing is made while nobody watches with them.
+- Nothing is made in advance: only what someone watches with them on is listened to.
 - It takes a few seconds longer to start or to go somewhere else in the video.
 - If the words aren't there in time, the video goes on without them for a moment.
 - Every app that can play a video the server converts, and lists the subtitle tracks the server has, should work. Apps that never let the server convert videos can't show them.
 - People who aren't allowed to have videos converted don't see the track.
 - The words are drawn with the fonts on the server. Jellyfin's Docker image has none for Hindi and Thai, among others.
+
+## Kept for the next time
+
+What was heard in a movie or episode is kept, so the same sound isn't listened to twice:
+
+- **Partly heard:** those words are there at once, and the plugin only listens to the rest.
+- **Completely heard:** it's a normal subtitle file from then on. Apps that load such files show it without having the video converted, and people who aren't allowed to have videos converted can use it too. This goes for a video's main sound; other languages keep working as before.
+- When someone stops after at least 80%, for example at the credits, the plugin listens to what is missing right away, unless the server is busy.
+- People who watch the same movie at the same time share the work.
+- When a video file is replaced, or you choose a more accurate speech model, they're made again.
+- They're kept in the plugin's own folder, not next to your videos, and take about 0.2 MB per movie. The settings page can delete them all. Live TV isn't kept.
 
 ## Requirements
 
@@ -54,6 +65,7 @@ Under **Dashboard → Live Subtitles**:
 | --- | --- |
 | Offer them for Live TV, for movies and shows | Both on by default. |
 | Offer them in TV apps and other apps too | On by default. Adds the subtitle track described above. |
+| Keep them for the next time | On by default. See above. |
 | Speech model | How well words are recognized, and how much work it is. **Automatic** uses one that is there already, or else the recommended one. It's downloaded from huggingface.co the first time (75, 142 or 466 MB) and checked against its published checksum. |
 | Turn speech into text on | The graphics card if there is one, or the processor only. |
 | Not available when the server is this busy | 85% by default. NVIDIA and AMD cards tell how busy they are. For Intel cards, only what Jellyfin itself does with the card can be read; other programs show in how fast the card is. |

@@ -25,7 +25,7 @@ public sealed class AppProfile : IAsyncActionFilter
     {
         var asked = Plugin.Instance?.Configuration.Apps == true && context.HttpContext.Request.Path.Value is { } path
             && (path.EndsWith("/PlaybackInfo", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/LiveStreams/Open", StringComparison.OrdinalIgnoreCase))
-            && Prepare(context);
+            && Note(context) && Prepare(context);
         var done = await next().ConfigureAwait(false);
         if (asked && done.Result is ObjectResult { Value: { } answer })
         {
@@ -36,10 +36,34 @@ public sealed class AppProfile : IAsyncActionFilter
         }
     }
 
+    private static bool TakesText(ActionExecutingContext context)
+        => context.HttpContext.User.FindFirst("Jellyfin-Client")?.Value is { } app && TakeText.Any(t => app.StartsWith(t, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Remembers what the track depends on and is only in the body of the request.</summary>
+    private static bool Note(ActionExecutingContext context)
+    {
+        foreach (var body in context.ActionArguments.Values)
+        {
+            if (body?.GetType().GetProperty("AudioStreamIndex")?.GetValue(body) is int audio)
+            {
+                AppTrack.Asked(context.HttpContext, audio);
+            }
+
+            // Such an app would get a subtitle file in pieces, but can't be trusted to show those. Drawn into the picture always works.
+            if (body?.GetType().GetProperty("DeviceProfile")?.GetValue(body) is DeviceProfile { SubtitleProfiles: { } takes } && !TakesText(context)
+                && takes.Any(s => s.Method == SubtitleDeliveryMethod.Hls)
+                && !takes.Any(s => s.Method == SubtitleDeliveryMethod.External && s.Format?.ToLowerInvariant() is "srt" or "subrip" or "vtt" or "webvtt"))
+            {
+                AppTrack.NoFile(context.HttpContext);
+            }
+        }
+
+        return true;
+    }
+
     private static bool Prepare(ActionExecutingContext context)
     {
-        var app = context.HttpContext.User.FindFirst("Jellyfin-Client")?.Value;
-        if (app is null || !TakeText.Any(t => app.StartsWith(t, StringComparison.OrdinalIgnoreCase)))
+        if (!TakesText(context))
         {
             return false;
         }

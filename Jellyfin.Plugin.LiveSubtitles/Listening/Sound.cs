@@ -26,6 +26,11 @@ public sealed class FileSound(AudioReader reader, string path, int streamIndex, 
     private const double Part = 6;
     private double _length = length > 0 ? length : double.MaxValue;
 
+    public string Path => path;
+
+    /// <summary>Gets ffmpeg's number of the sound.</summary>
+    public int Stream => streamIndex;
+
     public bool Live => false;
 
     public double Edge => _length;

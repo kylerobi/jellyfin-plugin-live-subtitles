@@ -231,12 +231,12 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
                     break;
                 }
 
-                if (at <= asked + Ahead && (viewer.Done >= at + 0.3 || at < skipTo))
+                if (at <= asked + Ahead && (viewer.Knows(at) || at < skipTo))
                 {
                     break;
                 }
 
-                if (at <= asked + Buffer && viewer.Done < at + 0.3)
+                if (at <= asked + Buffer && !viewer.Knows(at))
                 {
                     // The person is waiting for this.
                     waiting ??= Stopwatch.GetTimestamp();
@@ -279,7 +279,7 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
             {
                 return;
             }
-            else if (viewer.Done >= at + 0.3)
+            else if (viewer.Knows(at))
             {
                 waiting = null;
                 any = true;

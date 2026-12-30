@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Reflection;
+using Jellyfin.Plugin.LiveSubtitles.Listening;
 using Jellyfin.Plugin.LiveSubtitles.Services;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
@@ -29,6 +31,15 @@ public static class AppTrack
 
     /// <summary>Apps that show the server's own web page, where <c>client.js</c> offers them without converting the video.</summary>
     private static readonly string[] WithWebPage = ["Jellyfin Web", "Jellyfin Android", "Jellyfin iOS", "Jellyfin Media Player", "Jellyfin Desktop"];
+
+    private const string AudioKey = "live-subtitles-audio";
+    private const string NoFileKey = "live-subtitles-no-file";
+
+    /// <summary>Remembers which sound a request is about, when that isn't in its address.</summary>
+    public static void Asked(HttpContext context, int audio) => context.Items[AudioKey] = audio;
+
+    /// <summary>Marks a request of an app that shouldn't get a subtitle file.</summary>
+    public static void NoFile(HttpContext context) => context.Items[NoFileKey] = true;
 
     public static bool Is(MediaStream? stream) => stream is { Type: MediaStreamType.Subtitle, IsExternal: true, Path: Path };
 
@@ -65,7 +76,7 @@ public static class AppTrack
         var path = context.Request.Path.Value ?? string.Empty;
         if (path.Contains("/videos/", StringComparison.OrdinalIgnoreCase))
         {
-            return !path.Contains("/subtitles/", StringComparison.OrdinalIgnoreCase);
+            return true;
         }
 
         var app = context.User.FindFirst("Jellyfin-Client")?.Value;
@@ -99,7 +110,7 @@ public static class AppTrack
     private static MediaSourceInfo Add(MediaSourceInfo source, HttpContext context)
     {
         var settings = Plugin.Instance?.Configuration;
-        if (source?.MediaStreams is not { } streams || !source.SupportsTranscoding || streams.Any(Is))
+        if (source?.MediaStreams is not { } streams || streams.Any(Is))
         {
             return source!;
         }
@@ -114,10 +125,37 @@ public static class AppTrack
             return source;
         }
 
-        var (width, height) = Size(video.Width ?? 0, video.Height ?? 0);
         var index = streams.Max(s => s.Index) + 1;
-        var text = AppText.Wanted(context, index);
         var copy = (MediaSourceInfo)Clone.Invoke(source, null)!;
+        if (!live && !context.Items.ContainsKey(NoFileKey) && Whole(context, source) is { } file)
+        {
+            // Everything was heard before, so it's a subtitle file like any other: apps can show it without converting the video.
+            copy.MediaStreams =
+            [
+                .. streams,
+                new MediaStream
+                {
+                    Type = MediaStreamType.Subtitle,
+                    Index = index,
+                    Codec = "srt",
+                    Title = Title,
+                    LocalizedUndefined = Title,
+                    LocalizedExternal = Title,
+                    Path = file,
+                    IsExternal = true,
+                    SupportsExternalStream = true
+                }
+            ];
+            return copy;
+        }
+
+        if (!source.SupportsTranscoding || IsForFile(context.Request.Path))
+        {
+            return source;
+        }
+
+        var (width, height) = Size(video.Width ?? 0, video.Height ?? 0);
+        var text = AppText.Wanted(context, index);
         copy.MediaStreams =
         [
             // An app that gets them as text counts the subtitles in the playlist, so there they have to be the only ones.
@@ -138,6 +176,31 @@ public static class AppTrack
             }
         ];
         return copy;
+    }
+
+    /// <summary>Whether Jellyfin is asked for the words of a subtitle file.</summary>
+    private static bool IsForFile(PathString path)
+        => path.Value is { } value && value.Contains("/videos/", StringComparison.OrdinalIgnoreCase) && value.Contains("/subtitles/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The subtitle file, when all of the video was heard before. A request for the file doesn't say which sound is playing, so
+    /// only the video's main sound has one.
+    /// </summary>
+    private static string? Whole(HttpContext context, MediaSourceInfo source)
+    {
+        var voices = source.MediaStreams.Where(s => s.Type == MediaStreamType.Audio && !s.IsExternal).ToList();
+        var main = voices.FirstOrDefault(s => s.IsDefault) ?? voices[0];
+        if (!IsForFile(context.Request.Path))
+        {
+            var chosen = int.TryParse(context.Request.Query["AudioStreamIndex"], CultureInfo.InvariantCulture, out var asked) ? asked
+                : context.Items.TryGetValue(AudioKey, out var noted) ? noted as int? : source.DefaultAudioStreamIndex;
+            if (chosen is { } number && number != main.Index && voices.Any(v => v.Index == number))
+            {
+                return null;
+            }
+        }
+
+        return context.RequestServices.GetRequiredService<KeptStore>().Finished(source.Path, Listener.IndexInFile(source, main));
     }
 
     /// <summary>The size to draw at: the shape of the video, so nothing is cut off or stretched, and no larger than needed for sharp letters.</summary>

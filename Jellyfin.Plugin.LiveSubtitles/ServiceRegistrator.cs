@@ -18,6 +18,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ModelStore>();
         serviceCollection.AddHostedService<GpuChoice>();
         serviceCollection.AddSingleton<AudioReader>();
+        serviceCollection.AddSingleton<KeptStore>();
+        serviceCollection.AddHostedService(services => services.GetRequiredService<KeptStore>());
         serviceCollection.AddSingleton<Listener>();
         serviceCollection.AddSingleton<WebHook>();
 

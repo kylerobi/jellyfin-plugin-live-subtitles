@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Api;
 [ApiController]
 [Authorize]
 [Route("LiveSubtitles")]
-public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library, AppText text) : ControllerBase
+public class LiveSubtitlesController(Listener listener, ModelStore models, ILibraryManager library, AppText text, KeptStore kept) : ControllerBase
 {
     private const string Admin = "RequiresElevation";
 
@@ -131,11 +131,13 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
     {
         Response.Headers.CacheControl = "no-store";
         var model = ModelStore.Chosen;
+        var (count, bytes) = kept.Size();
         return Ok(new
         {
             SpeechEngine.Supported,
             Model = new { model.Id, model.Megabytes, Ready = ModelStore.Find(model) is not null, Shared = ModelStore.IsShared(model), models.Progress, models.Error },
             Gpu = new { GpuChoice.Problem, None = SpeechEngine.NoGpu, Found = SpeechEngine.GpuFound },
+            Kept = new { Count = count, Bytes = bytes },
             listener.Count,
             Load = Math.Round(listener.Load * 100)
         });
@@ -151,6 +153,15 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, ILibr
             models.Start(ModelStore.Chosen);
         }
 
+        return NoContent();
+    }
+
+    /// <summary>Deletes everything that was kept.</summary>
+    [Authorize(Policy = Admin)]
+    [HttpPost("Admin/Kept/Clear")]
+    public ActionResult Clear()
+    {
+        kept.Clear();
         return NoContent();
     }
 

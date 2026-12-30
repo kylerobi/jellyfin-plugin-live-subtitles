@@ -13,6 +13,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether apps with a player of their own get them too, drawn into the picture.</summary>
     public bool Apps { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether those of movies and shows are kept for the next time.</summary>
+    public bool Keep { get; set; } = true;
+
     /// <summary>Gets or sets how busy, in percent, the graphics card may be when someone asks for them.</summary>
     public int Limit { get; set; } = 85;
 

@@ -129,6 +129,11 @@
                     <label class="emby-checkbox-label"><input is="emby-checkbox" id="Apps" type="checkbox"><span>Offer them in TV apps and other apps too</span></label>
                     <div class="fieldDescription checkboxFieldDescription">Apps with a player of their own then list <b>Live Subtitles</b> as one more subtitle track. Jellyfin for Android TV gets the words as text, and the video stays as it is. For other apps the server draws the words into the picture, so it has to convert the video while they're on, which takes more of the graphics card. People who aren't allowed to have videos converted don't see it.</div>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="Keep" type="checkbox"><span>Keep them for the next time</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">What was heard in a movie or episode isn't listened to again. Once all of it was heard, it's a normal subtitle file, so apps that can show those don't need the video converted. When at least 80% was heard, the plugin listens to the rest after the person stops watching. They're kept with the plugin, not next to your videos. Live TV isn't kept.</div>
+                    <div id="KeptLine" class="fieldDescription checkboxFieldDescription"><span id="Kept"></span> <button is="emby-button" type="button" id="Forget" class="raised emby-button" hidden>Delete them</button></div>
+                </div>
                 <div class="selectContainer">
                     <label class="selectLabel" for="Model">Speech model</label>
                     <select is="emby-select" id="Model" class="emby-select-withcolor emby-select">
@@ -186,6 +191,8 @@
                         : s.Gpu.None ? 'No graphics card that can do this was found, so the processor does it.' : 'The graphics card is looked for the first time someone turns them on.';
                     $('RetryGpu').hidden = !s.Gpu.Problem;
                     $('Now').textContent = s.Count ? 'Now: ' + s.Count + (s.Count === 1 ? ' player' : ' players') + ', ' + s.Load + '% of what the server can do.' : '';
+                    $('Kept').textContent = s.Kept.Count ? 'Kept now: ' + s.Kept.Count + ' (' + (s.Kept.Bytes < 1048576 ? Math.ceil(s.Kept.Bytes / 1024) + ' KB' : (s.Kept.Bytes / 1048576).toFixed(1) + ' MB') + ').' : '';
+                    $('Forget').hidden = !s.Kept.Count;
                     if (loading || s.Count) timer = setTimeout(loadStatus, loading ? 1500 : 5000);
                 });
             }
@@ -196,10 +203,15 @@
             });
             $('RetryGpu').addEventListener('click', function () { post('Admin/Gpu/Reset').then(loadStatus); });
 
+            $('Forget').addEventListener('click', function () {
+                $('Forget').hidden = true;
+                post('Admin/Kept/Clear').then(loadStatus, loadStatus);
+            });
+
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'Apps'].forEach(function (k) { $(k).checked = c[k]; });
+                    ['LiveTv', 'Videos', 'Apps', 'Keep'].forEach(function (k) { $(k).checked = c[k]; });
                     ['Model', 'Processor', 'Limit', 'Threads'].forEach(function (k) { $(k).value = c[k]; });
                     return loadStatus();
                 }).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
@@ -210,7 +222,7 @@
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'Apps'].forEach(function (k) { c[k] = $(k).checked; });
+                    ['LiveTv', 'Videos', 'Apps', 'Keep'].forEach(function (k) { c[k] = $(k).checked; });
                     c.Model = $('Model').value;
                     c.Processor = $('Processor').value;
                     c.Limit = $('Limit').value = Math.min(100, Math.max(10, parseInt($('Limit').value, 10) || 85));

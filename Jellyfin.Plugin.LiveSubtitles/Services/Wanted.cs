@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Services;
 public sealed record Choice(bool Offer, string? Spoken, string? Into);
 
 /// <summary>Whether someone needs subtitles from the sound, and in which language.</summary>
-public sealed partial class Wanted(Listener listener, IUserManager users, ILocalizationManager languages, IServerConfigurationManager server)
+public sealed partial class Wanted(Listener listener, IUserManager users, ILocalizationManager languages, IServerConfigurationManager server, Synced synced)
 {
     [GeneratedRegex(@"\b(forced|signs?|songs?)\b", RegexOptions.IgnoreCase)]
     private static partial Regex Parts();
@@ -34,7 +34,7 @@ public sealed partial class Wanted(Listener listener, IUserManager users, ILocal
     /// <summary>
     /// What this person would get. When the setting is on, it's only offered if the video has no subtitles in the language that
     /// they want: the one above or, without translating, the one from their settings or else the one that is spoken. Forced
-    /// ones, which only have a few lines, don't count.
+    /// ones, which only have a few lines, don't count. Another setting leaves out those that Subtitle Fixer hasn't synced.
     /// </summary>
     /// <param name="user">Who wants to watch.</param>
     /// <param name="source">The video.</param>
@@ -47,8 +47,10 @@ public sealed partial class Wanted(Listener listener, IUserManager users, ILocal
         var into = Language(user);
         var wanted = listener.Code(Preferred(user)) ?? into ?? heard;
         var translated = Translator.Can(heard, into);
-        var offer = Plugin.Instance?.Configuration.OnlyWhenMissing != true
-            || !source.MediaStreams.Any(s => s.Type == MediaStreamType.Subtitle && !Apps.AppTrack.Is(s) && !OnlyPart(s) && (wanted is null || listener.Code(s.Language) == wanted));
+        var settings = Plugin.Instance?.Configuration;
+        var offer = settings?.OnlyWhenMissing != true
+            || !source.MediaStreams.Any(s => s.Type == MediaStreamType.Subtitle && !Apps.AppTrack.Is(s) && !OnlyPart(s) && (wanted is null || listener.Code(s.Language) == wanted)
+                && (!settings.OnlySyncedCount || synced.Is(source, s)));
         return new Choice(
             offer,
             heard is not null && heard != wanted && !translated ? (languages.FindLanguageInfo(sound!)?.DisplayName ?? sound)!.Split(';')[0] : null,

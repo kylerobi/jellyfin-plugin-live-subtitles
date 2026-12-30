@@ -13,6 +13,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether movies and shows only have them when there are no subtitles in the person's language.</summary>
     public bool OnlyWhenMissing { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether only subtitles that Subtitle Fixer has synced count for that.</summary>
+    public bool OnlySyncedCount { get; set; }
+
     /// <summary>Gets or sets a value indicating whether they're translated to the person's language when another one is spoken.</summary>
     public bool Translate { get; set; } = true;
 

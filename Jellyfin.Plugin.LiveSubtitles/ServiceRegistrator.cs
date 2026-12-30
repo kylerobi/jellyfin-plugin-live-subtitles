@@ -23,6 +23,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(services => services.GetRequiredService<KeptStore>());
         serviceCollection.AddSingleton<Conversions>();
         serviceCollection.AddSingleton<Listener>();
+        serviceCollection.AddSingleton<Synced>();
         serviceCollection.AddSingleton<Wanted>();
         serviceCollection.AddSingleton<WebHook>();
 

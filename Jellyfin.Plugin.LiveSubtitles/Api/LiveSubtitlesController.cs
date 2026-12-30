@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.LiveSubtitles.Api;
 [ApiController]
 [Authorize]
 [Route("LiveSubtitles")]
-public class LiveSubtitlesController(Listener listener, ModelStore models, Translator translator, ILibraryManager library, AppText text, KeptStore kept, IMediaSourceManager sources, Wanted wanted) : ControllerBase
+public class LiveSubtitlesController(Listener listener, ModelStore models, Translator translator, ILibraryManager library, AppText text, KeptStore kept, IMediaSourceManager sources, Wanted wanted, Synced synced) : ControllerBase
 {
     private const string Admin = "RequiresElevation";
 
@@ -154,6 +154,7 @@ public class LiveSubtitlesController(Listener listener, ModelStore models, Trans
             Translation = new { Translator.Supported, Translator.On, Translator.Megabytes, Translator.Ready, translator.Progress, translator.Error, Translator.Crashed },
             Gpu = new { GpuChoice.Problem, None = SpeechEngine.NoGpu, Found = SpeechEngine.GpuFound },
             Kept = new { Count = count, Bytes = bytes },
+            Synced = synced.Count,
             listener.Count,
             Load = Math.Round(listener.Load * 100)
         });

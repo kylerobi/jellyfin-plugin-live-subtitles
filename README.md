@@ -43,7 +43,7 @@ Jellyfin's web client and the apps built on it draw the subtitles over the video
 - It takes a few seconds longer to start or to go somewhere else in the video.
 - If the words aren't there in time, the video goes on without them for a moment.
 - Every app that can play a video the server converts, and lists the subtitle tracks the server has, should work.
-- **Apps that only take a finished file** list the track as **Make subtitles from the sound**. When someone picks it, the plugin listens to the whole movie or episode as fast as the server can, and sends the lines as they're made. With a fast graphics card that takes about a minute for an episode and a few minutes for a movie. An app may show the first lines right away or only when the file is complete; if nothing shows, pick the track again a little later. It's made once and then kept. Live TV isn't possible in these apps. Another app that works this way is recognized when someone picks the track in it: it can take a second try the first time.
+- **Apps that only take a finished file** list the track as **Make subtitles from the sound**. When someone picks it, the plugin listens to the whole movie or episode as fast as the server can, and sends the lines as they're made. With a fast graphics card that takes about a minute for an episode and a few minutes for a movie. It isn't confirmed yet whether Neptune and SenPlayer show the first lines right away or only when the file is complete. If nothing shows, pick the track again a little later. It's made once and then kept. Live TV isn't possible in these apps. Another app that works this way is recognized when someone picks the track in it: it can take a second try the first time.
 - People who aren't allowed to have videos converted don't see the track.
 - The words are drawn with the fonts on the server. Jellyfin's Docker image has none for Hindi and Thai, among others.
 
@@ -58,6 +58,16 @@ What was heard in a movie or episode is kept, so the same sound isn't listened t
 - When a video file is replaced, or you choose a more accurate speech model, they're made again.
 - They're kept in the plugin's own folder, not next to your videos, and take about 0.2 MB per movie. The settings page can delete them all. Live TV isn't kept.
 
+## Not confirmed yet
+
+These parts were tested with programs that ask the server for the same things as the apps, not with the apps and devices themselves:
+
+- **Neptune and SenPlayer:** whether they show lines while the file is still being made, and whether they wait long enough for a translated one.
+- **Jellyfin for Android TV, and the apps that get the words drawn into the picture** (Apple TV, Roku, Samsung and others).
+- **Speed on real graphics cards** from NVIDIA and AMD, and **arm64** servers.
+
+If something doesn't work in your app, please [open an issue](https://github.com/kylerobi/jellyfin-plugin-live-subtitles/issues) with the app's name and version.
+
 ## Requirements
 
 - Jellyfin 12 on Linux (x64 or arm64), which includes the Docker image.
@@ -65,9 +75,9 @@ What was heard in a movie or episode is kept, so the same sound isn't listened t
 
 ## Install
 
-1. In Jellyfin, open **Dashboard → Plugins → Repositories → +**, name it `KyleRobi Beta` and add this URL:
+1. In Jellyfin, open **Dashboard → Plugins → Repositories → +**, name it `KyleRobi` and add this URL:
    ```
-   https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest-beta.json
+   https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest.json
    ```
 2. Install **Live Subtitles** from the catalog and restart Jellyfin.
 3. Reload the web client, play something and open the subtitle menu.
@@ -80,23 +90,26 @@ Under **Dashboard → Live Subtitles**:
 
 | Setting | What it does |
 | --- | --- |
-| Offer them for Live TV, for movies and shows | Both on by default. |
-| Only when there are no subtitles in the person's language | On by default, for movies and shows in every player. The language is the preferred subtitle language in each person's Jellyfin settings. If they have none, it's the server's own metadata language, or the spoken one when translating is off. Forced subtitles, ones for signs and songs, and ones without a language don't count. |
-| Translate them into the person's language | On by default. See above. |
-| Offer them in TV apps and other apps too | On by default. Adds the subtitle track described above. |
+| **General** | |
+| When a movie or show already has subtitles | When to show Live Subtitles, in every player: only if there are no subtitles in the person's language (the default), only if there are no **synced** subtitles in it, or always. The language is the preferred subtitle language in each person's Jellyfin settings. If they have none, it's the server's own metadata language, or the spoken one when translating is off. Forced subtitles, ones for signs and songs, and ones without a language don't count. Synced means that [Subtitle Fixer](#with-subtitle-fixer) found them on time or moved them to the right time. |
+| Live TV, Movies and shows | Where people can use them. Both on by default. |
+| TV apps and other apps too | On by default. Adds the subtitle track described above. |
 | Keep them for the next time | On by default. See above. |
+| **Speech and translation** | |
 | Speech model | How well words are recognized, and how much work it is. **Automatic** uses one that is there already, or else the recommended one. It's downloaded from huggingface.co the first time (75, 142 or 466 MB) and checked against its published checksum. |
+| Translate them into the person's language | On by default. See above. |
+| **Performance** | |
 | Turn speech into text on | The graphics card if there is one, or the processor only. |
-| Not available when the server is this busy | 85% by default. NVIDIA and AMD cards tell how busy they are. For Intel cards, only what Jellyfin itself does with the card can be read; other programs show in how fast the card is. |
 | Use the processor when the graphics card is too busy | Off by default. For example while Jellyfin converts a 4K video on the card. |
-| Use the processor and the graphics card together for whole subtitle files | Off by default. For apps that only take a finished file: it's ready sooner, but the processor is busy during that time. |
+| Use both together for whole subtitle files | Off by default. For apps that only take a finished file: it's ready sooner, but the processor is busy during that time. |
 | Processor threads | 0 uses half of them, and at most 4. |
+| Not available from this load | 85% by default. NVIDIA and AMD cards tell how busy they are. For Intel cards, only what Jellyfin itself does with the card can be read; other programs show in how fast the card is. |
 
 People are also told that they aren't available when one more viewer would be too much for the server, or when it can't keep up later on.
 
-### With Subtitle Timing Fix
+### With Subtitle Fixer
 
-[Subtitle Timing Fix](https://github.com/kylerobi/jellyfin-plugin-subtitle-timing-fix) moves existing subtitles to the right time and uses the same speech models. With both installed, a model is only downloaded once, and they take turns on the graphics card. Neither needs the other.
+[Subtitle Fixer](https://github.com/kylerobi/jellyfin-plugin-subtitle-fixer) (before: Subtitle Timing Fix) moves existing subtitles to the right time and uses the same speech models. With both installed, a model is only downloaded once, and they take turns on the graphics card. Live Subtitles can also show up only when there are no subtitles that Subtitle Fixer has synced. Neither needs the other.
 
 ### Graphics card
 

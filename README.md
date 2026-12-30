@@ -69,6 +69,7 @@ Under **Dashboard → Live Subtitles**:
 | Speech model | How well words are recognized, and how much work it is. **Automatic** uses one that is there already, or else the recommended one. It's downloaded from huggingface.co the first time (75, 142 or 466 MB) and checked against its published checksum. |
 | Turn speech into text on | The graphics card if there is one, or the processor only. |
 | Not available when the server is this busy | 85% by default. NVIDIA and AMD cards tell how busy they are. For Intel cards, only what Jellyfin itself does with the card can be read; other programs show in how fast the card is. |
+| Use the processor when the graphics card is too busy | Off by default. For example while Jellyfin converts a 4K video on the card. |
 | Processor threads | 0 uses half of them, and at most 4. |
 
 People are also told that they aren't available when one more viewer would be too much for the server, or when it can't keep up later on.

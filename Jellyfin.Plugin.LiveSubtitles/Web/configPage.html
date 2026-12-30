@@ -151,6 +151,10 @@
                         <option value="cpu">The processor only</option>
                     </select>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" id="ProcessorWhenBusy" type="checkbox"><span>Use the processor when the graphics card is too busy</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">For example while Jellyfin converts a 4K video on the card. When this is off, people are told that these subtitles aren't available at this time.</div>
+                </div>
                 <div class="inputContainer">
                     <label class="inputLabel" for="Limit">Not available when the server is this busy (percent)</label>
                     <input is="emby-input" id="Limit" type="number" min="10" max="100" step="5">
@@ -211,7 +215,7 @@
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'Apps', 'Keep'].forEach(function (k) { $(k).checked = c[k]; });
+                    ['LiveTv', 'Videos', 'Apps', 'Keep', 'ProcessorWhenBusy'].forEach(function (k) { $(k).checked = c[k]; });
                     ['Model', 'Processor', 'Limit', 'Threads'].forEach(function (k) { $(k).value = c[k]; });
                     return loadStatus();
                 }).then(Dashboard.hideLoadingMsg, Dashboard.hideLoadingMsg);
@@ -222,7 +226,7 @@
                 e.preventDefault();
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(ID).then(function (c) {
-                    ['LiveTv', 'Videos', 'Apps', 'Keep'].forEach(function (k) { c[k] = $(k).checked; });
+                    ['LiveTv', 'Videos', 'Apps', 'Keep', 'ProcessorWhenBusy'].forEach(function (k) { c[k] = $(k).checked; });
                     c.Model = $('Model').value;
                     c.Processor = $('Processor').value;
                     c.Limit = $('Limit').value = Math.min(100, Math.max(10, parseInt($('Limit').value, 10) || 85));

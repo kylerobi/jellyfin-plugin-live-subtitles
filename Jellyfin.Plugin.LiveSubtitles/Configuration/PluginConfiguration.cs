@@ -25,6 +25,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets where speech is turned into text: auto (the graphics card if there is one) or cpu.</summary>
     public string Processor { get; set; } = "auto";
 
+    /// <summary>Gets or sets a value indicating whether the processor does it when the graphics card is too busy.</summary>
+    public bool ProcessorWhenBusy { get; set; }
+
     /// <summary>Gets or sets how many processor threads to use. 0 means half of them, at most 4.</summary>
     public int Threads { get; set; }
 }

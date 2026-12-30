@@ -55,6 +55,9 @@ public sealed class Viewer
         set => Volatile.Write(ref _done, value);
     }
 
+    /// <summary>Gets the device of a web player, which may still have the video converted with other subtitles in it.</summary>
+    public string? Device { get; init; }
+
     /// <summary>Gets what was heard so far, by this one, others and earlier ones.</summary>
     public Transcript Words { get; init; } = new();
 
@@ -123,6 +126,7 @@ public sealed class Listener(
     ITranscodeManager transcodes,
     ILocalizationManager languages,
     KeptStore kept,
+    Conversions conversions,
     IHostApplicationLifetime lifetime,
     ILogger<Listener> logger)
 {
@@ -141,6 +145,9 @@ public sealed class Listener(
 
     /// <summary>A few seconds of sound that aren't text by now come too late for anyone.</summary>
     private static readonly TimeSpan TooLong = TimeSpan.FromSeconds(25);
+
+    /// <summary>The first time takes long on a graphics card, but not this long.</summary>
+    private static readonly TimeSpan LongestStart = TimeSpan.FromSeconds(15);
 
     /// <summary>Browsers let a page in the background ask only once a minute.</summary>
     private static readonly TimeSpan Gone = TimeSpan.FromSeconds(75);
@@ -161,6 +168,8 @@ public sealed class Listener(
     internal static string Unavailable(bool live) => live
         ? "Subtitles on Live TV aren't available at this time."
         : "Live Subtitles aren't available at this time.";
+
+    private static bool MayFallBack => Plugin.Instance?.Configuration.ProcessorWhenBusy == true;
 
     public Viewer? Find(Guid id, string owner) => _all.GetValueOrDefault(id) is { } found && found.Owner == owner ? found : null;
 
@@ -204,7 +213,7 @@ public sealed class Listener(
             (sound, language) = found;
         }
 
-        return Start(owner, sound, language, at);
+        return Start(owner, sound, language, at, device: device);
     }
 
     /// <summary>The sound of a movie or episode, and its language.</summary>
@@ -222,10 +231,10 @@ public sealed class Listener(
     internal static int IndexInFile(MediaSourceInfo source, MediaStream voice) => source.MediaStreams.Count(s => !s.IsExternal && s.Index < voice.Index);
 
     /// <summary>Starts with this sound.</summary>
-    public Viewer Start(string owner, ISound sound, string? language, double at, bool drawn = false)
+    public Viewer Start(string owner, ISound sound, string? language, double at, bool drawn = false, string? device = null)
     {
         var words = sound is FileSound file ? kept.Take(file.Path, file.Stream) : new Transcript();
-        var listening = new Viewer { Owner = owner, Live = sound.Live, Done = at, Drawn = drawn, Words = words };
+        var listening = new Viewer { Owner = owner, Live = sound.Live, Done = at, Drawn = drawn, Words = words, Device = device };
         listening.Tell(at, false);
         _ = Task.Run(() => RunAsync(listening, sound, Code(language)), CancellationToken.None);
         _all[listening.Id] = listening;
@@ -262,9 +271,13 @@ public sealed class Listener(
                 return;
             }
 
-            if (await BusyAsync(stop.Token).ConfigureAwait(false) is { } busy)
+            if (listening.Device is { } device && sound is FileSound video)
             {
-                logger.LogInformation("No Live Subtitles now: the server is {Busy:0}% busy", busy * 100);
+                await conversions.EndOldAsync(transcodes, device, video.Path, stop.Token).ConfigureAwait(false);
+            }
+
+            if (await ChooseAsync(stop.Token).ConfigureAwait(false) is not { } card)
+            {
                 listening.End("unavailable", Unavailable(listening.Live));
                 return;
             }
@@ -277,12 +290,17 @@ public sealed class Listener(
 
             var model = await download.WaitAsync(stop.Token).ConfigureAwait(false);
             listening.Message = null;
-            await PrepareAsync(model, stop.Token).ConfigureAwait(false);
-            await ListenAsync(listening, sound, language, stop.Token).ConfigureAwait(false);
+            await PrepareAsync(model, card, stop.Token).ConfigureAwait(false);
+            await ListenAsync(listening, sound, language, model, stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             listening.End("ended", null);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogInformation("No Live Subtitles now: the graphics card is far too slow at the moment");
+            listening.End("unavailable", Unavailable(listening.Live));
         }
         catch (Exception ex)
         {
@@ -349,11 +367,12 @@ public sealed class Listener(
         _ = Task.Run(() => RunAsync(filling, sound, language), CancellationToken.None);
     }
 
-    private async Task ListenAsync(Viewer listening, ISound sound, string? language, CancellationToken cancellationToken)
+    private async Task ListenAsync(Viewer listening, ISound sound, string? language, string model, CancellationToken cancellationToken)
     {
         var words = listening.Words;
         var writer = new SpeechWriter(() => _engine!, language ?? words.Language, sound.Live);
         var saved = Stopwatch.GetTimestamp();
+        var card = _onGpu;
         double late = 0, highest = 0;
         var measured = 0;
         var live = sound as LiveSound;
@@ -487,6 +506,25 @@ public sealed class Listener(
             }
         }
 
+        // When the graphics card turns out to be too slow, the processor gets one chance. It may be free.
+        async Task<bool> SwitchAsync()
+        {
+            if (!card || !MayFallBack || (_onGpu && await BusyAsync(false, cancellationToken).ConfigureAwait(false) is not null))
+            {
+                return false;
+            }
+
+            card = false;
+            if (_onGpu)
+            {
+                logger.LogInformation("The graphics card is too busy for Live Subtitles, so the processor takes over");
+                await PrepareAsync(model, false, cancellationToken).ConfigureAwait(false);
+            }
+
+            (measured, late, highest, listening.Load) = (0, 0, 0, 0);
+            return true;
+        }
+
         async Task FinishAsync(bool all)
         {
             while (true)
@@ -518,6 +556,14 @@ public sealed class Listener(
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
+                    if (await SwitchAsync().ConfigureAwait(false))
+                    {
+                        next = heard.To; // that piece again
+                        writer.MoveTo(next);
+                        heard = words.Begin(next);
+                        return;
+                    }
+
                     logger.LogInformation("Stopped making Live Subtitles: this server is far too busy");
                     listening.End("unavailable", Unavailable(listening.Live));
                     return;
@@ -546,6 +592,11 @@ public sealed class Listener(
                 listening.Load = measured == 1 ? load : (listening.Load * 0.8) + (load * 0.2);
                 if (listening.Drawn ? measured == 6 && Load > MostLoadDrawn : measured == 2 && (listening.Filling ? listening.Load : Load) > MostLoad)
                 {
+                    if (await SwitchAsync().ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
                     logger.LogInformation("No Live Subtitles now: they would keep the server busy {Load:0}% of the time", Load * 100);
                     listening.End("unavailable", Unavailable(listening.Live));
                     return;
@@ -554,6 +605,11 @@ public sealed class Listener(
                 late = made.Start + made.Length < listening.At ? late + made.Length : 0;
                 if (late > 25)
                 {
+                    if (await SwitchAsync().ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
                     logger.LogInformation("Stopped making Live Subtitles: this server is too busy to keep up");
                     listening.End("unavailable", Unavailable(listening.Live));
                     return;
@@ -567,24 +623,55 @@ public sealed class Listener(
         }
     }
 
-    /// <summary>How busy the server is when that's too much to start with, or null when it isn't.</summary>
-    private async Task<double?> BusyAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Whether to use the graphics card (true) or the processor, or null when that's too busy. A video that Jellyfin converts
+    /// can keep the card fully busy while the processor has hardly anything to do, so there's a setting to use that then.
+    /// </summary>
+    private async Task<bool?> ChooseAsync(CancellationToken cancellationToken)
     {
-        var card = GpuChoice.MayUseGpu() && !SpeechEngine.NoGpu;
+        double? busy = null;
+        for (var tries = 0; tries < 4; tries++)
+        {
+            if (tries > 0)
+            {
+                // The video that was playing until now may still be converted for a moment.
+                await Task.Delay(2000, cancellationToken).ConfigureAwait(false);
+            }
+
+            var card = Volatile.Read(ref _users) > 1 && _engine is not null ? _onGpu : GpuChoice.MayUseGpu() && !SpeechEngine.NoGpu;
+            busy = await BusyAsync(card, cancellationToken).ConfigureAwait(false);
+            if (busy is null)
+            {
+                return card;
+            }
+
+            if (card && MayFallBack && await BusyAsync(false, cancellationToken).ConfigureAwait(false) is null)
+            {
+                logger.LogInformation("The graphics card is {Busy:0}% busy, so the processor makes the Live Subtitles", busy * 100);
+                return false;
+            }
+        }
+
+        logger.LogInformation("No Live Subtitles now: the server is {Busy:0}% busy", busy * 100);
+        return null;
+    }
+
+    /// <summary>How busy the graphics card or the processor is when that's too much to start with, or null when it isn't.</summary>
+    private static async Task<double?> BusyAsync(bool card, CancellationToken cancellationToken)
+    {
         var load = await ServerLoad.NowAsync(card, cancellationToken).ConfigureAwait(false);
         var limit = Math.Clamp(Plugin.Instance?.Configuration.Limit ?? 85, 10, 100) / 100.0;
         return load >= limit ? load : null;
     }
 
     /// <summary>Loads the speech model, and has it listen once: the first time takes much longer and says nothing about its speed.</summary>
-    private async Task PrepareAsync(string model, CancellationToken cancellationToken)
+    private async Task PrepareAsync(string model, bool gpuWanted, CancellationToken cancellationToken)
     {
         await _one.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var gpuWanted = GpuChoice.MayUseGpu();
             var wanted = $"{model} {gpuWanted}";
-            if (_engine is not null && (_engineFor == wanted || Count > 1))
+            if (_engine is not null && (_engineFor == wanted || (Count > 1 && (gpuWanted || !_onGpu))))
             {
                 return; // others are using it, so another setting waits until they're done
             }
@@ -594,6 +681,19 @@ public sealed class Listener(
             try
             {
                 await LoadAsync(gpuWanted).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_onGpu && !cancellationToken.IsCancellationRequested)
+            {
+                if (!MayFallBack)
+                {
+                    _engine?.Dispose();
+                    _engine = null;
+                    throw new TimeoutException();
+                }
+
+                logger.LogInformation("The graphics card is too slow for Live Subtitles now, so the processor makes them");
+                _engine?.Dispose();
+                await LoadAsync(false).ConfigureAwait(false);
             }
             catch (Exception ex) when (_onGpu && ex is not OperationCanceledException)
             {
@@ -613,7 +713,13 @@ public sealed class Listener(
         async Task LoadAsync(bool useGpu)
         {
             _engine = Engines.Make(model, useGpu, out _onGpu);
-            await _engine.WriteAsync(new float[SpeechEngine.SampleRate * 2], "en", cancellationToken).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (_onGpu)
+            {
+                limit.CancelAfter(MayFallBack ? LongestStart : LongestStart * 4);
+            }
+
+            await _engine.WriteAsync(new float[SpeechEngine.SampleRate * 2], "en", limit.Token).ConfigureAwait(false);
         }
     }
 

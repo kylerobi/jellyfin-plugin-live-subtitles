@@ -4,7 +4,7 @@ Jellyfin plugin (C#, `Jellyfin.Plugin.LiveSubtitles/`) that makes subtitles from
 
 ## How it works
 
-- `Listening/Listener.cs` runs one loop per player. All of them share one `SpeechEngine`, one piece at a time, so the time that takes is the measure of how much more the server can do (`MostLoad`). `ServerLoad` reads how busy the graphics card or the processor is before the first one starts.
+- `Listening/Listener.cs` runs one loop per player. All of them share one `SpeechEngine`, one piece at a time, so the time that takes is the measure of how much more the server can do (`MostLoad`). `ServerLoad` reads how busy the graphics card or the processor is before the first one starts. When the card is too busy, or turns out to be too slow, the processor takes over if `ProcessorWhenBusy` is on (`ChooseAsync`, `SwitchAsync`; off by default, the maintainer's choice). `Conversions` first ends the same device's old conversion with burned-in subtitles of the same video: it isn't needed after the switch, but keeps the card at 100%.
 - `FileSound` reads the video itself. `LiveSound` reads the HLS pieces that Jellyfin's ffmpeg writes for that player, found by its play session, so the times are the player's.
 - `SpeechCutter` cuts in pauses; `SpeechWriter` listens again to what the model left out. Giving the model the words before as a prompt made it worse (measured).
 - A channel plays right at its newest piece, so `client.js` goes back once by `Behind` (or holds the video when there's nothing to go back to yet).
@@ -36,7 +36,7 @@ Test builds are numbered `<latest release>.<100 + commit count>` (`0.1.0.<n>` be
 
 - Docker `jellyfin/jellyfin:latest` with the build output in `/config/plugins/LiveSubtitles_<v>/`, alone and next to Subtitle Timing Fix. For Live TV, an M3U tuner with a small server that loops a video with ffmpeg is enough.
 - `LIVESUBTITLES_TEST_MODELS` replaces the address the speech models come from. `LIVESUBTITLES_TEST_VULKAN=1` uses Vulkan without a graphics card (Mesa's llvmpipe, far too slow for real use).
-- `LIVESUBTITLES_TEST_LOAD` is a file with a number from 0 to 1 that replaces how busy the server is.
+- `LIVESUBTITLES_TEST_LOAD` is a file with a number from 0 to 1 that replaces how busy the server is, or two of them: the card and the processor.
 - Without a graphics card, test with the tiny model and 4 threads, and nothing else running: transcoding on the processor and a browser already take much of it.
 
 ## Releases

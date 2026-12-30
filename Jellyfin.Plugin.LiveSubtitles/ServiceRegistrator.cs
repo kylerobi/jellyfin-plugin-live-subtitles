@@ -20,6 +20,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<AudioReader>();
         serviceCollection.AddSingleton<KeptStore>();
         serviceCollection.AddHostedService(services => services.GetRequiredService<KeptStore>());
+        serviceCollection.AddSingleton<Conversions>();
         serviceCollection.AddSingleton<Listener>();
         serviceCollection.AddSingleton<WebHook>();
 

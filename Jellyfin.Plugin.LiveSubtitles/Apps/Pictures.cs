@@ -52,6 +52,14 @@ public sealed partial class Pictures(Listener listener, AudioReader reader, IMed
 
     /// <summary>Passes on calls to Jellyfin's converter, and steps in when the video needs our subtitles.</summary>
     public static object? Call(IServiceProvider services, ITranscodeManager inner, MethodInfo method, object?[] arguments)
+    {
+        var answer = Start(services, inner, method, arguments);
+        return answer is Task<TranscodingJob> starting && arguments is [StreamState state, ..]
+            ? services.GetRequiredService<Conversions>().AddAsync(starting, state)
+            : answer;
+    }
+
+    private static object? Start(IServiceProvider services, ITranscodeManager inner, MethodInfo method, object?[] arguments)
         => method.Name == nameof(ITranscodeManager.StartFfMpeg) && arguments is [StreamState state, string output, string command, _, TranscodingJobType type, CancellationTokenSource, ..] && OwnInput().IsMatch(command)
             ? services.GetRequiredService<Pictures>().StartAsync(inner, method, arguments, state, output, command, type)
             : Wrapped<ITranscodeManager>.Pass(inner, method, arguments);

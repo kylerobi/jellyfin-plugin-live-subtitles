@@ -11,8 +11,9 @@ public static class ServerLoad
     {
         if (Environment.GetEnvironmentVariable("LIVESUBTITLES_TEST_LOAD") is { Length: > 0 } test)
         {
-            // A file with the number, so a test can change it.
-            return double.TryParse(await File.ReadAllTextAsync(test, cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture, out var value) ? value : null;
+            // A file with the number, or one for the card and one for the processor, so a test can change it.
+            var numbers = (await File.ReadAllTextAsync(test, cancellationToken).ConfigureAwait(false)).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return numbers.Length > 0 && double.TryParse(card ? numbers[0] : numbers[^1], CultureInfo.InvariantCulture, out var value) ? value : null;
         }
 
         return await (card ? GraphicsAsync(cancellationToken) : ProcessorAsync(cancellationToken)).ConfigureAwait(false);
